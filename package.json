@@ -37,6 +37,7 @@
     "icon.svg",
     "client.js",
     "docs/DETAIL.md",
+    "market-index.json",
     "THIRD_PARTY_NOTICES.md"
   ],
   "sideEffects": false,
