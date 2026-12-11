@@ -36,6 +36,9 @@ import type { RouteEvent } from './route.ts'
 import { checkHealth } from './health.ts'
 import { contextLengthOf, listModels, listRunning, pullModel, removeModel, showModel } from './ollama.ts'
 import type { FetchLike } from './ollama.ts'
+import { profileDirectory, StatsStore, statsFile } from './stats.ts'
+import { registerWebRoutes } from './web.ts'
+import type { ConfigEditorLike } from './web.ts'
 
 export const name = 'local-router'
 export const inject = ['llm', 'tools', 'subprocess', 'commands']
@@ -61,18 +64,7 @@ export function formatBytes(bytes: number): string {
 }
 
 /** Routing counters exposed to the `/ollama` overview. */
-export interface RouteStats {
-  /** Requests re-routed to a local model. */
-  routed: number
-  /** Local attempts that failed before content and were retried on the cloud. */
-  fallbacks: number
-  /** Local attempts that failed before content and failed closed (`onFailure: error`). */
-  failures: number
-  /** The most recent cloud fallback. */
-  lastFallback?: { at: string; reason: string }
-  /** The most recent fail-closed reason. */
-  lastFailure?: string
-}
+export type { RouteStats } from './stats.ts'
 
 // Service Definition — canonical values for the ollama_* tools plus the tool contracts registered in apply().
 /** One installed-model row reported by `ollama_list`. */
@@ -156,7 +148,11 @@ export function renderOperation(value: JsonValue): string {
 export function apply(ctx: Context, config: Config = {}): void {
   const resolved = resolveConfig(config)
   const logger = ctx.logger('local-router')
-  const stats: RouteStats = { routed: 0, fallbacks: 0, failures: 0 }
+  // Counters survive a host restart or a hot reload: plugin-owned data in the
+  // profile's plugin-data, never the user's cordis.patch.yml.
+  const stats = new StatsStore(statsFile(profileDirectory(ctx)))
+  void stats.load()
+  ctx.effect(() => () => { void stats.dispose() })
   // Lazily-bound so tests can stub `globalThis.fetch` before a call.
   const fetchImpl: FetchLike = (input, init) => globalThis.fetch(input, init)
 
@@ -186,18 +182,16 @@ export function apply(ctx: Context, config: Config = {}): void {
     if (decision === undefined) return next()
     const onEvent = (event: RouteEvent): void => {
       if (event.kind === 'routed') {
-        stats.routed += 1
+        stats.record('routed')
         return
       }
       const reason = event.reason ?? 'unknown failure'
       if (event.kind === 'fallback') {
-        stats.fallbacks += 1
-        stats.lastFallback = { at: new Date().toISOString(), reason }
+        stats.record('fallback', reason)
         logger.warn(`${event.provider}/${event.model} failed before content (${reason}); fell back to the cloud`)
         return
       }
-      stats.failures += 1
-      stats.lastFailure = reason
+      stats.record('failed', reason)
       logger.warn(`${event.provider}/${event.model} failed before content (${reason}); onFailure=error, request failed closed`)
     }
     return routeLocal(
@@ -342,11 +336,17 @@ export function apply(ctx: Context, config: Config = {}): void {
       const totalBytes = models.reduce((sum, model) => sum + model.size, 0)
       lines.push(`- models: ${models.length} installed (${formatBytes(totalBytes)})`)
       for (const model of models) lines.push(`  - ${model.name} (${formatBytes(model.size)})`)
-      if (stats.routed > 0) {
-        lines.push(`- routing: ${stats.routed} local request(s), ${stats.fallbacks} cloud fallback(s), ${stats.failures} fail-closed error(s)`)
-        if (stats.lastFallback !== undefined) {
-          lines.push(`  last fallback: ${stats.lastFallback.reason} at ${stats.lastFallback.at}`)
-        }
+      // Always printed: "zero so far" is information, and the persisted window
+      // means the number is not silently reset by a restart.
+      const counters = stats.snapshot()
+      const window = counters.since === undefined ? 'since the plugin loaded' : `since ${counters.since}`
+      lines.push(`- routing (${window}): ${counters.routed} local request(s), `
+        + `${counters.fallbacks} cloud fallback(s), ${counters.failures} fail-closed error(s)`)
+      if (counters.lastFallback !== undefined) {
+        lines.push(`  last fallback: ${counters.lastFallback.reason} at ${counters.lastFallback.at}`)
+      }
+      if (counters.lastFailure !== undefined) {
+        lines.push(`  last fail-closed: ${counters.lastFailure}`)
       }
       if (!health.api.ok && !health.process.present) {
         lines.push('suggestion: start the Ollama server (e.g. `ollama serve`)')
@@ -355,6 +355,23 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
       return { kind: 'success', text: lines.join('\n') }
     },
+  })
+
+  // Settings section, only where the profile has a Web UI. The services are
+  // optional: a headless or ACP profile keeps the provider and tools and simply
+  // has no browser surface. The profile row and its editor are passed from this
+  // mount, because the child context's `fiber.entry` is not the profile row.
+  const ownerEntry = (ctx.fiber as unknown as { entry?: unknown } | undefined)?.entry
+  ctx.inject(['webServer', 'connection'], (web: Context) => {
+    registerWebRoutes(web, {
+      resolved: () => resolved,
+      raw: () => config,
+      stats: () => stats.snapshot(),
+      owner: {
+        entry: ownerEntry,
+        editor: () => ctx.get('configEditor') as ConfigEditorLike | undefined,
+      },
+    })
   })
 
   logger.info(`ollama adapter registered at ${resolved.baseURL} (${resolved.models.length} mapping(s), `

@@ -20,6 +20,7 @@
       "types": "./lib/types/index.d.ts",
       "default": "./lib/index.js"
     },
+    "./client": "./client.js",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -34,6 +35,7 @@
     "LICENSE",
     "locale/*.json",
     "icon.svg",
+    "client.js",
     "docs/DETAIL.md",
     "THIRD_PARTY_NOTICES.md"
   ],
@@ -42,6 +44,13 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale"
+      ]
     },
     "compatibility": {
       "dsh": ">=0.2.2-rc.5 <0.3.0-0"

@@ -14,6 +14,15 @@ change does not reintroduce the upstream defects.
   and `always` position.
 - `src/route.ts` — **fork-owned**. Scoped keyword matching, re-entry marker,
   fallback policy, routing events.
+- `src/stats.ts` — **fork-owned**. Routing counters persisted in the profile's
+  `plugin-data/dsh-local-router/stats.json`; a filesystem failure degrades to
+  in-memory counters and never breaks a request.
+- `src/web.ts` — **fork-owned**. The two owner-only routes the settings section
+  uses: `GET /api/dsh-local-router/state` and
+  `POST /api/dsh-local-router/config`.
+- `client.js` — **fork-owned**. Browser half: one `settings.section` entry,
+  plain JS in the module-loader wrapper (no Client package is loaded as a
+  module).
 - `src/adapter.ts`, `openai-adapter.ts`, `limits.ts`, `ollama.ts`, `health.ts`,
   `serialize.ts`, `translate.ts`, `openai*.ts`, `sanitize.ts` — **upstream,
   unchanged**. Do not edit them for routing work; routing belongs in the three
@@ -39,16 +48,25 @@ change does not reintroduce the upstream defects.
 - **Mark every re-route.** `rerouteOptions` stamps `ROUTED_MARKER`; the decision
   function skips marked requests even without a provider guard.
 - **`always` is last.** Rules are first-match-wins.
+- **Settings writes go through `configEditor`.** Never read, filter, or rewrite
+  the profile's `cordis.patch.yml` from plugin code; a rejected save must be
+  reported to the user, not swallowed.
+- **The settings section is optional.** `webServer` and `connection` arrive via
+  `ctx.inject`, so a headless or ACP profile keeps the provider and the tools
+  and simply has no browser surface.
 
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 159 tests
+pnpm run check   # typecheck src+test, then 177 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 
 The composition spec builds the package and mounts it through a real Loader;
 keep it green — it is the only test that exercises the shipped artifact.
+`node scripts/verify-live-routing.mjs` exercises the shipped `lib/index.js`
+against a real Ollama (twelve scenarios: purposes, keyword scopes, both
+fallback policies, cancellation, and the OpenAI-compatible route).
 
 ## Install
 

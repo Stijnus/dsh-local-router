@@ -13,6 +13,9 @@ cloud.
   `ollama_health`.
 - The `/ollama` command: health, installed models, disk usage, routing counts
   and the last fallback.
+- A **Settings → Local router** section (Web UI profiles only): the persisted
+  counters and an editor for the `route` rules and the fallback policy, served
+  over two owner-only routes and saved through the profile config editor.
 
 ## How routing behaves
 
@@ -37,6 +40,13 @@ visible token:
 A cancelled request never falls back. Once local content has started, a later
 failure is forwarded and cannot be retracted. An `IMAGE_OFFLOAD_REQUIRED`
 failure is always rethrown, never answered from the cloud.
+
+## Telemetry
+
+Routing counters are written to
+`~/.dsh/profiles/<profile>/plugin-data/dsh-local-router/stats.json` on a short
+debounce, so `/ollama` and the settings section report a window that survives a
+restart. A corrupt file or a read-only profile falls back to in-memory counters.
 
 ## Configuration
 

@@ -34,6 +34,15 @@ code, retained unchanged. Routing and configuration are rewritten.
 - `/ollama` reports routed, cloud-fallback, and fail-closed counts plus the last
   fallback reason.
 - `RouteEvent` observer seam on `routeLocal`, and an exported `RouteStats` type.
+- **Settings → Local router**: the counters, the effective config, and an editor
+  for the `route` rules and the global fallback policy. Saves are validated with
+  `resolveConfig` and written through the profile config editor, so the user's
+  `cordis.patch.yml` keeps its comments and its other plugins.
+- Routing counters persist in the profile's
+  `plugin-data/dsh-local-router/stats.json`, so a restart no longer resets them.
+- `scripts/verify-live-routing.mjs` covers twelve live scenarios against a real
+  Ollama: purpose routing, `any`/`all`/`none` keywords, `always`, both scopes,
+  both fallback policies, cancellation, and the OpenAI-compatible route.
 
 ### Changed
 

@@ -1,17 +1,17 @@
 /**
- * Live routing verification: mounts the SHIPPED artifact (`lib/index.js`, the
- * file the Desktop host loads) over the real host services, registers a fake
- * cloud adapter that answers "CLOUD", and drives `ctx.llm.stream` twice with
- * the route config read from the profile patch.
+ * Live routing verification against the SHIPPED artifact (`lib/index.js`, the
+ * file a host loads) and a real Ollama server.
  *
- * Expected:
- *   purpose: compaction -> the local Ollama model answers (routing happened)
- *   no purpose          -> the fake cloud adapter answers (no re-route)
+ * Every hardened feature is exercised end to end, not only in unit tests:
+ * purpose routing, scoped keywords (any/all/none), `always`, the sticky-turn
+ * scope regression, both fallback policies against a dead local endpoint,
+ * cancellation passthrough, and the OpenAI-compatible route through a real
+ * loopback SSE server.
  *
- * Requires a running Ollama with the configured model. Prints one JSON line and
- * exits non-zero when an expectation fails.
+ * Prints one JSON line and exits non-zero when any expectation fails.
+ * Requires a running Ollama with the configured model.
  */
-import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -22,8 +22,14 @@ import CommandRuntime from '@deepseek-ai/dsh-commands'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import * as plugin from '../lib/index.js'
 
-/** Answers with a fixed marker, and never touches a network. */
+const LIVE_BASE_URL = process.env.OLLAMA_BASE_URL ?? 'http://127.0.0.1:11434'
+const LIVE_MODEL = process.env.OLLAMA_MODEL ?? 'qwen2.5:3b'
+const DEAD_BASE_URL = 'http://127.0.0.1:1'
+
+/** Answers with a fixed marker, counts calls, and never touches a network. */
 class CloudProbe extends LlmAdapter {
+  calls = 0
+
   providerInfo(provider) {
     return { id: provider, name: 'Cloud probe' }
   }
@@ -37,34 +43,36 @@ class CloudProbe extends LlmAdapter {
   }
 
   async *stream() {
+    this.calls += 1
     yield { type: 'text-delta', index: 0, text: 'CLOUD' }
     yield { type: 'finish', reason: { kind: 'stop' } }
   }
 }
 
-const config = JSON.parse(readFileSync('/tmp/dsh-local-router-config.json', 'utf8'))
-
-const ctx = new Context()
-for (const service of [
-  LlmRuntime,
-  SessionProjectionRegistry,
-  SystemPrompt,
-  ToolRuntime,
-  NativeToolRegistry,
-  CommandRuntime,
-  LocalSubprocessRuntime,
-]) {
-  await ctx.plugin(service)
+/** Mount the shipped plugin over real host services plus the probe. */
+async function mount(config) {
+  const ctx = new Context()
+  for (const service of [
+    LlmRuntime,
+    SessionProjectionRegistry,
+    SystemPrompt,
+    ToolRuntime,
+    NativeToolRegistry,
+    CommandRuntime,
+    LocalSubprocessRuntime,
+  ]) {
+    await ctx.plugin(service)
+  }
+  const cloud = new CloudProbe()
+  ctx.llm.registerAdapter(['cloud-probe'], cloud)
+  await ctx.plugin(plugin, config)
+  return { ctx, cloud }
 }
-ctx.llm.registerAdapter(['cloud-probe'], new CloudProbe())
-await ctx.plugin(plugin, config)
 
-const message = () => createUserMessage({
-  content: [{ type: 'text', text: 'Reply with exactly: LOCAL_OK' }],
-  source: { kind: 'user' },
-})
+function user(text) {
+  return createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } })
+}
 
-/** @param {AsyncIterable<{type: string, text?: string}>} stream */
 async function collect(stream) {
   let text = ''
   for await (const chunk of stream) {
@@ -73,30 +81,194 @@ async function collect(stream) {
   return text
 }
 
-const started = Date.now()
-const routed = await collect(ctx.llm.stream({
-  provider: 'cloud-probe',
-  model: 'probe',
-  purpose: 'compaction',
-  messages: [message()],
-  maxTokens: 32,
-}))
-const routedMs = Date.now() - started
-
-const plain = await collect(ctx.llm.stream({
-  provider: 'cloud-probe',
-  model: 'probe',
-  messages: [message()],
-  maxTokens: 32,
-}))
-
-const result = {
-  config,
-  routed_text: routed,
-  routed_ms: routedMs,
-  plain_text: plain,
-  routed_locally: routed.length > 0 && routed !== 'CLOUD',
-  passthrough_to_cloud: plain === 'CLOUD',
+function config(overrides) {
+  return {
+    baseURL: LIVE_BASE_URL,
+    requestTimeoutMs: 120_000,
+    models: [{ name: 'local-small', model: LIVE_MODEL, contextWindow: 32768, maxTokens: 32 }],
+    route: [],
+    ...overrides,
+  }
 }
-console.log(JSON.stringify(result))
-if (!result.routed_locally || !result.passthrough_to_cloud) process.exit(1)
+
+const results = []
+function check(name, ok, detail) {
+  results.push({ name, ok, detail })
+  return ok
+}
+
+async function scenario(name, overrides, request, expect) {
+  const { ctx, cloud } = await mount(config(overrides))
+  let text
+  let error
+  try {
+    text = await collect(ctx.llm.stream({
+      provider: 'cloud-probe',
+      model: 'probe',
+      maxTokens: 32,
+      ...request,
+    }))
+  } catch (failure) {
+    error = failure
+  }
+  const outcome = await expect({ text, error, cloudCalls: cloud.calls })
+  check(name, outcome.ok, outcome.detail)
+  return { text, error, cloudCalls: cloud.calls }
+}
+
+// --- purpose routing -------------------------------------------------------
+await scenario('purpose: compaction routes to the local model', {
+  route: [{ model: 'local-small', purpose: 'compaction' }],
+}, { purpose: 'compaction', messages: [user('Reply with exactly: LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text !== 'CLOUD' && text.length > 0 && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('an ordinary chat request stays on the cloud', {
+  route: [{ model: 'local-small', purpose: 'compaction' }],
+}, { messages: [user('Reply with exactly: LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text === 'CLOUD' && cloudCalls === 1,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+// --- scoped keyword routing ------------------------------------------------
+await scenario('anyKeywords routes a matching user turn', {
+  route: [{ model: 'local-small', anyKeywords: ['confidential'] }],
+}, { messages: [user('This is confidential: reply with exactly LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text !== 'CLOUD' && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('allKeywords needs every keyword', {
+  route: [{ model: 'local-small', allKeywords: ['internal', 'only'] }],
+}, { messages: [user('internal note: reply with exactly LOCAL_OK, not only a word')] }, ({ text, cloudCalls }) => ({
+  ok: text !== 'CLOUD' && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('noneKeywords excludes an otherwise matching request', {
+  route: [{ model: 'local-small', always: true, noneKeywords: ['public'] }],
+}, { messages: [user('public: reply with exactly LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text === 'CLOUD' && cloudCalls === 1,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('always routes everything the exclusions allow', {
+  route: [{ model: 'local-small', always: true, noneKeywords: ['public'] }],
+}, { messages: [user('private: reply with exactly LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text !== 'CLOUD' && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('scope: user ignores an earlier turn (no sticky routing)', {
+  route: [{ model: 'local-small', anyKeywords: ['confidential'] }],
+}, {
+  messages: [user('confidential setup turn'), user('now reply with exactly CLOUD_ONLY')],
+}, ({ text, cloudCalls }) => ({
+  ok: text === 'CLOUD' && cloudCalls === 1,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('scope: conversation opts the earlier turn back in', {
+  route: [{ model: 'local-small', anyKeywords: ['confidential'], scope: 'conversation' }],
+}, {
+  messages: [user('confidential setup turn'), user('reply with exactly LOCAL_OK')],
+}, ({ text, cloudCalls }) => ({
+  ok: text !== 'CLOUD' && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+// --- fallback policy -------------------------------------------------------
+await scenario('onFailure: error fails closed when the local route is down', {
+  baseURL: DEAD_BASE_URL,
+  route: [{ model: 'local-small', purpose: 'compaction', onFailure: 'error' }],
+}, { purpose: 'compaction', messages: [user('Reply with exactly LOCAL_OK')] }, ({ error, cloudCalls }) => ({
+  ok: error !== undefined && cloudCalls === 0,
+  detail: `error ${error?.code ?? error?.message ?? 'none'} (cloud calls: ${cloudCalls})`,
+}))
+
+await scenario('onFailure: cloud falls back when the local route is down', {
+  baseURL: DEAD_BASE_URL,
+  route: [{ model: 'local-small', purpose: 'compaction', onFailure: 'cloud' }],
+}, { purpose: 'compaction', messages: [user('Reply with exactly LOCAL_OK')] }, ({ text, cloudCalls }) => ({
+  ok: text === 'CLOUD' && cloudCalls === 1,
+  detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
+}))
+
+// --- cancellation ----------------------------------------------------------
+{
+  const { ctx, cloud } = await mount(config({
+    baseURL: DEAD_BASE_URL,
+    route: [{ model: 'local-small', purpose: 'compaction', onFailure: 'cloud' }],
+  }))
+  const controller = new AbortController()
+  controller.abort()
+  let error
+  let text = ''
+  try {
+    text = await collect(ctx.llm.stream({
+      provider: 'cloud-probe',
+      model: 'probe',
+      purpose: 'compaction',
+      messages: [user('Reply with exactly LOCAL_OK')],
+      signal: controller.signal,
+    }))
+  } catch (failure) {
+    error = failure
+  }
+  check(
+    'a cancelled request never becomes a cloud call',
+    cloud.calls === 0,
+    `text ${JSON.stringify(text)}, error ${error?.code ?? error?.name ?? 'none'}, cloud calls: ${cloud.calls}`,
+  )
+}
+
+// --- OpenAI-compatible backend ---------------------------------------------
+{
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write('data: {"choices":[{"delta":{"content":"OPENAI_OK"},"finish_reason":null}]}\n\n')
+    response.write('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n')
+    response.write('data: [DONE]\n\n')
+    response.end()
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  const port = typeof address === 'object' && address !== null ? address.port : 0
+  const baseURL = `http://127.0.0.1:${port}/v1`
+
+  const { ctx, cloud } = await mount({
+    backends: [{ name: 'fake', baseURL, models: [{ name: 'fake-model', model: 'fake-model' }] }],
+    models: [],
+    route: [{ model: 'fake-model', provider: 'openai:fake', always: true }],
+  })
+  let text = ''
+  let error
+  try {
+    text = await collect(ctx.llm.stream({
+      provider: 'cloud-probe',
+      model: 'probe',
+      maxTokens: 32,
+      messages: [user('Reply with exactly OPENAI_OK')],
+    }))
+  } catch (failure) {
+    error = failure
+  }
+  check(
+    'openai:<name> backend routes over SSE',
+    text.includes('OPENAI_OK') && cloud.calls === 0,
+    `text ${JSON.stringify(text)}, error ${error?.message ?? 'none'}, cloud calls: ${cloud.calls}`,
+  )
+  server.closeAllConnections?.()
+  await new Promise(resolve => server.close(resolve))
+}
+
+const failed = results.filter(result => !result.ok)
+const summary = {
+  live: { baseURL: LIVE_BASE_URL, model: LIVE_MODEL },
+  passed: results.length - failed.length,
+  total: results.length,
+  results,
+}
+console.log(JSON.stringify(summary))
+if (failed.length > 0) process.exit(1)

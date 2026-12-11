@@ -37,6 +37,12 @@ Do not mount this bundle together with `dsh-local-ai`: both register the
   `ollama_health`, and the `/ollama` status command.
 - Reports routing, cloud-fallback, and fail-closed counts in `/ollama`, and
   logs every fallback with the provider/model and reason.
+- Serves **Settings → Local router**: the counters, the effective config, and an
+  editor for the `route` rules and the fallback policy. Saves go through the
+  profile's config editor, so `cordis.patch.yml` keeps its comments and its
+  other plugins. The section is absent in profiles without a Web UI.
+- Persists the counters in this profile's `plugin-data/dsh-local-router/`, so
+  they survive a host restart or a hot reload.
 
 ## What changed from upstream
 
@@ -95,6 +101,25 @@ route:
   last fallback: local provider error TIMEOUT at 2026-12-11T17:04:11.000Z
 ```
 
+## Settings → Local router
+
+With a Web UI profile the plugin contributes one Settings section:
+
+- **Routing** — routed / cloud-fallback / fail-closed counts, the window they
+  cover (`since …`), the local API endpoint, and the last fallback or
+  fail-closed reason.
+- **Rules** — add, remove, reorder, and edit `model`, `provider`, `purpose`,
+  `scope`, `onFailure`, `any`/`all`/`none` keywords, and `always`. Order matters
+  because rules are first-match-wins.
+- **Fallback** — the global `cloud` / `error` policy for rules that do not set
+  their own.
+
+Every save is validated with the same `resolveConfig` that guards the mount: a
+cloud route target, an `always` rule that is not last, or a malformed keyword
+list is rejected in the form and nothing is written. The section reads
+`GET /api/dsh-local-router/state` and writes
+`POST /api/dsh-local-router/config`, both owner-only and same-origin.
+
 ## Limitations
 
 - **No difficulty classification and no escalation.** The router cannot tell a
@@ -115,6 +140,8 @@ route:
   `~/.dsh/profiles/desktop` (`dsh-local-router` in `dsh.profile.bundles`); the
   `ollama_*` tools registered live in the running host on install. Routing is
   inert until `route` has at least one rule.
+- **Routes cannot be reordered across `always`,** and the settings section
+  cannot edit `models`/`backends`; those stay in `cordis.patch.yml`.
 - **Peer dependencies resolve from this directory.** The linked install loads
   `@deepseek-ai/*` from this package's own `node_modules` (0.2.3-alpha.4) rather
   than the host's 0.2.2-rc.5 copies. Registration and tools work; a harness error
@@ -130,8 +157,17 @@ patch:
 
 | Request | Result |
 |---|---|
-| `purpose: compaction` | routed to `qwen2.5:3b`, answered `LOCAL_OK` in 3.0 s |
+| `purpose: compaction` | routed to `qwen2.5:3b`, answered `LOCAL_OK` |
 | no purpose | stayed on the fake cloud adapter (`CLOUD`) — no re-route |
+| `anyKeywords` / `allKeywords` | routed locally; `noneKeywords` excluded |
+| `always` + `noneKeywords` | routed the included text, cloud for the excluded |
+| `scope: user` vs `conversation` | earlier turn ignored, then matched |
+| `onFailure: error` vs `cloud`, dead local port | threw `HTTP_502` with no cloud call, then fell back |
+| cancelled request | forwarded, no cloud call |
+| `openai:<name>` backend over SSE | answered `OPENAI_OK` |
+
+`node scripts/verify-live-routing.mjs` runs all twelve scenarios and exits
+non-zero when any expectation fails.
 
 Reproduce with `node scripts/verify-live-routing.mjs` while Ollama is running;
 it exits non-zero when either expectation fails.
@@ -141,7 +177,7 @@ it exits non-zero when either expectation fails.
 ```sh
 pnpm install
 pnpm run typecheck   # src + test against pinned harness types
-pnpm test            # 159 tests, including a real Loader composition mount
+pnpm test            # 177 tests, including a real Loader composition mount
 pnpm run build       # lib/index.js + lib/types
 ```
 
