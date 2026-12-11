@@ -184,7 +184,7 @@ it exits non-zero when either expectation fails.
 ```sh
 pnpm install
 pnpm run typecheck   # src + test against pinned harness types
-pnpm test            # 177 tests, including a real Loader composition mount
+pnpm test            # 185 tests, including a real Loader composition mount
 pnpm run build       # lib/index.js + lib/types
 ```
 

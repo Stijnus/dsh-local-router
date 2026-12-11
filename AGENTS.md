@@ -58,7 +58,7 @@ change does not reintroduce the upstream defects.
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 177 tests
+pnpm run check   # typecheck src+test, then 185 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 
