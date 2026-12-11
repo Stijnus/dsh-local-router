@@ -136,6 +136,12 @@ feature; each is enforced by the code and pinned by a test or a live scenario.
   exists.
 - **The OpenAI-compatible route is text-only**; image content fails with
   `UNSUPPORTED_CONTENT`.
+- **The local route carries no reasoning control.** A re-routed request drops
+  the session's `reasoningEffort`, because the harness rejects an effort the
+  target model does not declare *before* the adapter runs; forwarding it turned
+  every local attempt into `UNSUPPORTED_REASONING_EFFORT` and a silent cloud
+  fallback (the 0.1.0 defect). Local models are therefore not effort-steered
+  through this route — configure the model itself.
 - **Compaction quality is the model's.** A small local model can poison session
   memory with a bad summary; test it on real sessions before enabling
   `purpose: compaction`.
@@ -173,11 +179,8 @@ patch:
 | cancelled request | forwarded, no cloud call |
 | `openai:<name>` backend over SSE | answered `OPENAI_OK` |
 
-`node scripts/verify-live-routing.mjs` runs all thirteen scenarios and exits
-non-zero when any expectation fails.
-
-Reproduce with `node scripts/verify-live-routing.mjs` while Ollama is running;
-it exits non-zero when either expectation fails.
+`node scripts/verify-live-routing.mjs` runs all thirteen scenarios against a
+running Ollama and exits non-zero when any expectation fails.
 
 ## Development
 

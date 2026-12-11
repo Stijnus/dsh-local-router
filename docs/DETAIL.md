@@ -65,9 +65,24 @@ selects `ollama` / `openai:<name>`. The common keys are `baseURL`, `route`,
 
 ## Limits
 
+These are boundaries of the design, enforced by the code and pinned by a test
+or a live scenario — not features waiting to be built.
+
 - No difficulty classification and no escalation: the router can send a
   request to a local model or leave it on the cloud, not promote a hard
-  request to a stronger model.
-- The OpenAI-compatible route is text-only.
+  request to a stronger model. "Cloud where hard" is expressed as
+  cloud-by-default; a draft-local-then-escalate design needs a separate
+  listener.
+- Fail-closed only covers failures before the first visible token. Once local
+  content has started, a later failure is forwarded and cannot be retracted.
+- Queue timeouts obey the rule's policy: with `onFailure: cloud` a saturated
+  local provider becomes a cloud call, which is why `fallback: error` exists.
+- The OpenAI-compatible route is text-only; image content fails with
+  `UNSUPPORTED_CONTENT`.
+- The local route carries no reasoning control: a re-routed request drops the
+  session's `reasoningEffort`, because the harness rejects an effort the model
+  does not declare before the adapter runs. Forwarding it made every local
+  attempt fail as `UNSUPPORTED_REASONING_EFFORT` and fall back to the cloud
+  (fixed in 0.1.1).
 - Compaction quality depends on the local model; test it before routing
   `purpose: compaction` locally.
