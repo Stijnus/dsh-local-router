@@ -52,6 +52,8 @@ keep it green — it is the only test that exercises the shipped artifact.
 
 ## Install
 
-Workspace-only by default. `Plugins > Add plugin` with this directory, or
+Published to npm as `dsh-local-router`; releases are tag-driven
+(`.github/workflows/release.yml`, see RELEASING.md). For development, mount the
+directory: `Plugins > Add plugin` with this directory, or
 `dsh plugin --profile web add ./plugins/dsh-local-router`. Never install it
 alongside `dsh-local-ai` (duplicate `ollama` adapter).

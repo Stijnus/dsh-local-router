@@ -10,7 +10,13 @@ adds is control over *what a rule reads* and *what happens when the local
 attempt fails*.
 
 ```sh
-# workspace install (from this directory)
+dsh plugin --profile desktop add dsh-local-router
+# or: Plugins > Add plugin, then install "Local router"
+```
+
+Working on the plugin itself? Mount the directory instead:
+
+```sh
 dsh plugin --profile web add ./plugins/dsh-local-router
 # or: Plugins > Add plugin, and pick this directory
 ```
