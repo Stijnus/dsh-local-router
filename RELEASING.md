@@ -33,14 +33,18 @@ npm trust github dsh-local-router \
 npm trust list dsh-local-router
 ```
 
-`0.1.0` is that bootstrap publish: it has **no provenance attestation**. Every
+`0.1.1` is that bootstrap publish: it has **no provenance attestation**.
+(`0.1.0` was uploaded first, but the registry left it as a staged version that
+`npm stage list` cannot see in this account, and a re-publish returned
+`409 Cannot publish over previously staged version "0.1.0"`. Nothing ran
+`0.1.0`.) Every
 later version is published by the workflow and carries one. Pushing `v0.1.0`
 afterwards is still correct — the workflow sees the version in the registry,
 skips the publish, and only verifies it.
 
 ## Release status
 
-`0.1.0` — see the note above once the publish is verified.
+`0.1.1` — see the note above once the publish is verified.
 
 ## Verifying a release
 
