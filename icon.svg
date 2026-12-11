@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="Local router">
+  <rect width="128" height="128" rx="28" fill="#0f172a"/>
+  <g stroke="#7aa2f7" stroke-width="5" stroke-linecap="round">
+    <line x1="64" y1="64" x2="95" y2="42"/>
+    <line x1="64" y1="64" x2="33" y2="86"/>
+    <line x1="64" y1="64" x2="64" y2="26"/>
+  </g>
+  <circle cx="64" cy="64" r="11" fill="#7aa2f7"/>
+  <circle cx="95" cy="42" r="7" fill="#e2e8f0"/>
+  <circle cx="33" cy="86" r="7" fill="#e2e8f0"/>
+  <circle cx="64" cy="26" r="7" fill="#e2e8f0"/>
+</svg>

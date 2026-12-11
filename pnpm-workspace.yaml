@@ -1,0 +1,18 @@
+packages:
+  - .
+
+nodeLinker: hoisted
+onlyBuiltDependencies:
+  - esbuild
+  - koffi
+  - node-pty
+allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': true
+  esbuild: true
+  koffi: true
+  node-pty: true
+# All harness packages are pre-release builds; exclude the scope from the
+# registry's minimum-release-age window so installs resolve deterministically.
+minimumReleaseAgeExclude:
+  - '@deepseek-ai/*'
+verifyDepsBeforeRun: false

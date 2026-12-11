@@ -1,0 +1,97 @@
+# dsh-local-router bundle patch: mount the local-first provider router.
+#
+# Every key below is a Config field (Schemastery schema); invalid values fail
+# the profile load loudly. Off by default: the `route` list is empty, so no
+# request is re-routed to a local model until you configure at least one rule
+# (or select the `ollama` provider explicitly).
+#
+# Do not mount this bundle together with `dsh-local-ai`: both register the
+# `ollama` provider route, and the second registration fails with
+# DUPLICATE_ADAPTER.
+- insert:
+    - id: dsh-local-router
+      name: dsh-local-router
+      config:
+        # Ollama HTTP API base URL; /api/* paths are appended by the plugin.
+        baseURL: http://127.0.0.1:11434
+        # Per-request HTTP timeout in milliseconds.
+        requestTimeoutMs: 30000
+        # Idle timeout (ms) for purpose=compaction requests. Kept independent
+        # from requestTimeoutMs: local compaction of a large context can run
+        # for minutes and must not inherit the 30 s chat deadline.
+        compactionTimeoutMs: 1800000
+        # Maximum concurrent generations per local provider. Excess requests
+        # queue (compaction ahead of chat) and fall back when queueTimeoutMs
+        # expires — which means a *cloud* call unless the rule says otherwise.
+        maxConcurrentRequests: 2
+        # Maximum queue wait (ms) for a provider slot before the request fails
+        # to its fallback policy.
+        queueTimeoutMs: 30000
+        # Subprocess terminate grace (ms) for the health-check CLI probe.
+        graceMs: 15000
+        # Combined context capacity used when a model has no exact value.
+        defaultContextWindow: 8192
+        # Per-request output cap used when a model has no exact value.
+        maxTokens: 4096
+        # Default sampling temperature; omit to keep the provider default.
+        # temperature: 0.7
+        # Declare image support when the model reports vision; false keeps
+        # text-only.
+        # vision: true
+        # Milliseconds a /api/show capability probe stays cached (0 disables
+        # caching; pull/remove invalidate the entry for that model).
+        # visionCacheTtlMs: 30000
+        #
+        # What a routed request does when the local attempt fails BEFORE the
+        # first token (including a queue timeout):
+        #   cloud — retry on the configured cloud route (default; never bricks
+        #           a conversation, but a confidential request can leave the
+        #           machine without a trace in the answer);
+        #   error — fail the request, so local-only data never reaches a
+        #           remote provider. A per-rule `onFailure` overrides this.
+        fallback: cloud
+        # Harness-visible -> Ollama model mappings. Each entry maps a name you
+        # select in the harness to an Ollama model id (defaults to the name).
+        models: []
+        # models:
+        #   - name: local
+        #     model: llama3.2
+        #     contextWindow: 4096
+        #     maxTokens: 2048
+        #     temperature: 0.7
+        # OpenAI-compatible backends (LM Studio / vLLM / llama.cpp). Each
+        # registers as provider id "openai:<name>"; baseURL includes the /v1
+        # prefix; apiKey is optional (most local servers leave it empty).
+        backends: []
+        # backends:
+        #   - name: lmstudio
+        #     baseURL: http://127.0.0.1:1234/v1
+        #   - name: vllm
+        #     baseURL: http://127.0.0.1:8000/v1
+        #     apiKey: token-abc123
+        #
+        # Routing rules (first match wins). Every rule needs at least one of
+        # purpose / anyKeywords / allKeywords / always. `provider` may only
+        # name a route this plugin owns (`ollama` or a configured
+        # `openai:<name>`); cloud providers are rejected at mount because such
+        # a rule would re-match its own re-routed request and recurse.
+        #
+        # scope controls which text the keyword tests read:
+        #   user         — the latest user turn (default; no sticky routing)
+        #   conversation — every user and assistant message, no system/tool text
+        #   transcript   — everything, including the system prompt (upstream)
+        route: []
+        # route:
+        #   # Cheap, automatic, low-stakes calls first.
+        #   - model: local
+        #     purpose: compaction
+        #   - model: local
+        #     purpose: session-title
+        #   # Confidential work: local or fail, never cloud.
+        #   - model: local
+        #     anyKeywords: ["confidential", "internal only"]
+        #     onFailure: error
+        #   # Offline-first: everything else the keyword filters did not exclude.
+        #   - model: local
+        #     always: true
+        #     noneKeywords: ["public"]

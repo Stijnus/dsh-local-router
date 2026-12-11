@@ -1,0 +1,126 @@
+{
+  "name": "dsh-local-router",
+  "version": "0.1.0",
+  "description": "Local-first provider routing for DeepSeek Harness (hardened fork of dsh-local-ai): explicit keyword scopes, per-rule cloud/fail fallback, mount-time target validation, and fallback telemetry.",
+  "author": "Stijnus",
+  "private": false,
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Stijnus/dsh-local-router.git"
+  },
+  "homepage": "https://github.com/Stijnus/dsh-local-router#readme",
+  "bugs": {
+    "url": "https://github.com/Stijnus/dsh-local-router/issues"
+  },
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./lib/types/index.d.ts",
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "lib",
+    "src",
+    "cordis.patch.yml",
+    "CHANGELOG.md",
+    "NOTICE",
+    "README.md",
+    "LICENSE",
+    "locale/*.json",
+    "icon.svg",
+    "docs/DETAIL.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "sideEffects": false,
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+    },
+    "catalog": {
+      "summary": {
+        "en": "Route requests to local models by purpose or scoped keywords, choose cloud or fail-closed per rule, and see routing counts in /ollama.",
+        "zh": "按用途或受限关键词把请求路由到本地模型，逐规则选择云端回退或直接失败，并在 /ollama 中查看路由计数。"
+      },
+      "category": "models"
+    }
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "ollama",
+    "local-llm",
+    "model-routing"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.9.0",
+    "dsh": ">=0.2.2-rc.5 <0.3.0-0"
+  },
+  "packageManager": "pnpm@11.7.0",
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.0",
+    "@deepseek-ai/schemastery": "^3.18.2",
+    "@deepseek-ai/dsh-llm": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-tools": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-commands": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-subprocess": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-timeout": ">=0.2.0-0 <0.3.0",
+    "@deepseek-ai/dsh-attachment": ">=0.2.0-0 <0.3.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0-alpha.3",
+    "@deepseek-ai/cordis-plugin-include": "1.2.0-alpha.3",
+    "@deepseek-ai/cordis-plugin-loader": "1.2.0-alpha.3",
+    "@deepseek-ai/dsh-agent": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-attachment": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-commands": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-invariants": "0.2.0-rc.2",
+    "@deepseek-ai/dsh-llm": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-package-manifest": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-scope": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-data": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-data-persisted": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-projection": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-subprocess": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-subprocess-local": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-system-prompt": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-timeout": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.4",
+    "@deepseek-ai/dsh-tool-registry-native": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-user-approval": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-util-values": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-working-directory": "0.2.3-alpha.4",
+    "@deepseek-ai/schemastery": "3.20.0-alpha.3",
+    "@types/node": "^22.19.0",
+    "@vitest/coverage-v8": "^3.2.0",
+    "oxlint": "0.18.1",
+    "tsdown": "^0.22.14",
+    "typescript": "^5.9.0",
+    "vitest": "^3.2.0"
+  },
+  "scripts": {
+    "prepare": "node scripts/prepare.mjs",
+    "build": "node scripts/prepare.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "lint": "oxlint",
+    "check": "pnpm run typecheck && pnpm run test"
+  },
+  "license": "Apache-2.0"
+}

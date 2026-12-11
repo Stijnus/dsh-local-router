@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Local router",
+    "description": "Route requests to local models by purpose or scoped keywords, fail closed or fall back per rule, and see routing and fallback counts in /ollama.",
+    "detail": "docs/DETAIL.md"
+  }
+}

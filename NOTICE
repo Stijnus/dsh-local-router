@@ -1,0 +1,29 @@
+dsh-local-router
+Copyright 2026 Stijnus
+
+This product is a modified version of dsh-local-ai
+(https://github.com/PerryLink/dsh-local-ai), Copyright 2026 PerryLink,
+licensed under the Apache License, Version 2.0.
+
+Retained unchanged from the upstream work (see src/): adapter.ts, limits.ts,
+serialize.ts, translate.ts, openai.ts, openai-adapter.ts, openai-serialize.ts,
+openai-translate.ts, ollama.ts, health.ts, sanitize.ts, legacy-blocks.ts,
+call-id.ts, and the corresponding test suites.
+
+Rewritten for this fork: config.ts, route.ts, the routing wiring in index.ts,
+cordis.patch.yml, README.md, locale metadata, and the routing tests.
+
+Modification summary, per section 4(b) of the Apache License:
+
+- Route targets are validated to the plugin's own providers; a rule targeting a
+  cloud provider is rejected at mount instead of recursing through the
+  llm/stream waterfall.
+- Keyword matching gains scopes (latest user turn, conversation, transcript)
+  and any/all/none keyword lists; the default scope is the latest user turn
+  rather than the whole transcript.
+- Fallback is a per-rule policy ('cloud' or 'error') with a global default,
+  and every fallback/fail-closed event is logged and counted.
+- A cancellation no longer falls through to a cloud call.
+- Re-entrancy is guarded by a marker on the re-routed request in addition to
+  the provider-id guard.
+- An 'always' rule must be the last rule, because rules are first-match-wins.
