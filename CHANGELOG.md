@@ -54,7 +54,7 @@ code, retained unchanged. Routing and configuration are rewritten.
   `cordis.patch.yml` keeps its comments and its other plugins.
 - Routing counters persist in the profile's
   `plugin-data/dsh-local-router/stats.json`, so a restart no longer resets them.
-- `scripts/verify-live-routing.mjs` covers twelve live scenarios against a real
+- `scripts/verify-live-routing.mjs` covers thirteen live scenarios against a real
   Ollama: purpose routing, `any`/`all`/`none` keywords, `always`, both scopes,
   both fallback policies, cancellation, and the OpenAI-compatible route.
 

@@ -173,7 +173,7 @@ patch:
 | cancelled request | forwarded, no cloud call |
 | `openai:<name>` backend over SSE | answered `OPENAI_OK` |
 
-`node scripts/verify-live-routing.mjs` runs all twelve scenarios and exits
+`node scripts/verify-live-routing.mjs` runs all thirteen scenarios and exits
 non-zero when any expectation fails.
 
 Reproduce with `node scripts/verify-live-routing.mjs` while Ollama is running;
@@ -184,7 +184,7 @@ it exits non-zero when either expectation fails.
 ```sh
 pnpm install
 pnpm run typecheck   # src + test against pinned harness types
-pnpm test            # 185 tests, including a real Loader composition mount
+pnpm test            # 186 tests, including a real Loader composition mount
 pnpm run build       # lib/index.js + lib/types
 ```
 
