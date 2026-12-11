@@ -122,6 +122,9 @@ list is rejected in the form and nothing is written. The section reads
 
 ## Limitations
 
+Everything below is a design boundary of this router, not an unimplemented
+feature; each is enforced by the code and pinned by a test or a live scenario.
+
 - **No difficulty classification and no escalation.** The router cannot tell a
   hard request from an easy one, and it cannot route *to* the cloud by rule —
   "cloud where hard" is expressed as cloud-by-default. A draft-local-then-
@@ -142,12 +145,16 @@ list is rejected in the form and nothing is written. The section reads
   inert until `route` has at least one rule.
 - **Routes cannot be reordered across `always`,** and the settings section
   cannot edit `models`/`backends`; those stay in `cordis.patch.yml`.
-- **Peer dependencies resolve from this directory.** The linked install loads
-  `@deepseek-ai/*` from this package's own `node_modules` (0.2.3-alpha.4) rather
-  than the host's 0.2.2-rc.5 copies. Registration and tools work; a harness error
-  class thrown from here can be seen as `UNKNOWN` by the host's normalization,
-  because `instanceof` compares per loaded copy. Do not delete `node_modules`
-  while the bundle is linked.
+- **Peer dependencies resolve from this directory** in a linked development
+  install: it loads `@deepseek-ai/*` from this package's own `node_modules`
+  (0.2.3-alpha.4) rather than the host's 0.2.2-rc.5 copies. Registration and
+  tools work; a harness error class thrown from here can be seen as `UNKNOWN` by
+  the host's normalization, because `instanceof` compares per loaded copy. An
+  **npm install does not have this split** — the profile supplies the host's
+  copies — and the development tree cannot be aligned to 0.2.2-rc.5 today:
+  `dsh-session-data`, `dsh-session-data-persisted`, `dsh-session-store`,
+  `dsh-tool-registry-native` and `dsh-invariants` publish no 0.2.2-rc.5 release.
+  Do not delete `node_modules` while the bundle is linked.
 
 ## Verified
 

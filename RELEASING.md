@@ -23,7 +23,9 @@ the registry, so the first version is published by hand:
 
 ```sh
 npm login --auth-type=web     # 2FA, in a real terminal
-npm publish --access public   # builds lib/ via the prepare script
+# The sandboxed npm cache lives outside the workspace; point it inside so the
+# publish does not fail with EPERM on ~/.npm/_cacache.
+npm_config_cache="$PWD/.tmp/npm-cache" npm_config_logs_dir="$PWD/.tmp/npm-logs"   npm publish --access public   # builds lib/ via the prepare script
 npm trust github dsh-local-router \
   --file release.yml \
   --repo Stijnus/dsh-local-router \
