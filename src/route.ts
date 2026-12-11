@@ -224,6 +224,12 @@ export function decideRoute(options: GenerateOptions<string>, resolved: Resolved
 /**
  * Re-routed options that carry the marker. The spread creates a mutable copy;
  * the loop's own options may be deep-frozen.
+ *
+ * The copy drops `reasoningEffort`. It is a cloud control: the local providers
+ * this plugin registers never advertise `reasoning`, and the harness rejects a
+ * request that sets one with `UNSUPPORTED_REASONING_EFFORT` *before* the
+ * adapter is called. Keeping it would make every local attempt fail and fall
+ * back, which is exactly what the live profile showed.
  * @param options - the original request.
  * @param decision - the local route.
  * @returns a new options object addressed to the local route.
@@ -234,6 +240,7 @@ function rerouteOptions(options: GenerateOptions<string>, decision: RouteDecisio
     provider: decision.provider,
     model: decision.model,
   }
+  delete routed.reasoningEffort
   Object.defineProperty(routed, ROUTED_MARKER, { value: true, enumerable: false })
   return routed
 }

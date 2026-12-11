@@ -180,6 +180,32 @@ describe('routeLocal', () => {
     expect(cloud).not.toHaveBeenCalled()
   })
 
+  it('drops a cloud reasoning control before the local call', async () => {
+    // The harness rejects a request that sets reasoningEffort for a model
+    // without the capability, before the adapter runs; keeping it here made
+    // every local attempt fail with UNSUPPORTED_REASONING_EFFORT and fall back.
+    const seen: Array<GenerateOptions<string>> = []
+    async function* local(): AsyncGenerator<StreamChunk> {
+      yield { type: 'text-delta', index: 0, text: 'local' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+    const request = options({ reasoningEffort: 'high' as never })
+    for await (const _chunk of routeLocal(
+      reRouted => { seen.push(reRouted); return local() },
+      request,
+      DECISION,
+      () => { throw new Error('cloud must not run') },
+    )) {
+      // drain
+    }
+    expect(seen).toHaveLength(1)
+    expect(seen[0]!.reasoningEffort).toBeUndefined()
+    expect(seen[0]!.provider).toBe('ollama')
+    expect(seen[0]!.model).toBe('local')
+    // The caller's request is untouched.
+    expect((request as { reasoningEffort?: string }).reasoningEffort).toBe('high')
+  })
+
   it('never falls back for a cancelled request', async () => {
     async function* abortedLocal(): AsyncGenerator<StreamChunk> {
       yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'cancelled', code: 'ABORTED' } } }

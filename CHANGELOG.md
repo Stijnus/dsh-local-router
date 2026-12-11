@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.1.1 — 2026-12-11
+
+### Fixed
+
+- A re-routed request kept the session's `reasoningEffort`. The harness rejects
+  that for a model that does not advertise the capability, *before* the adapter
+  runs, so every local attempt failed with `UNSUPPORTED_REASONING_EFFORT` and
+  fell back: the live Desktop profile recorded 5 of 5 routed requests falling
+  back. The field is now dropped on the local route, and a live scenario pins it.
+
 ## 0.1.0 — 2026-12-11
 
 First public release. The registry staged the first upload and the CLI could

@@ -131,6 +131,20 @@ await scenario('an ordinary chat request stays on the cloud', {
   detail: `${JSON.stringify(text)} (cloud calls: ${cloudCalls})`,
 }))
 
+// A cloud session sets a reasoning effort. The harness rejects that for a model
+// without the capability before the adapter runs, so the router must drop it on
+// the local route; keeping it made every live attempt fall back.
+await scenario('a cloud reasoning control does not break the local route', {
+  route: [{ model: 'local-small', purpose: 'compaction' }],
+}, {
+  purpose: 'compaction',
+  reasoningEffort: 'high',
+  messages: [user('Reply with exactly: LOCAL_OK')],
+}, ({ text, error, cloudCalls }) => ({
+  ok: error === undefined && text !== 'CLOUD' && cloudCalls === 0,
+  detail: `${JSON.stringify(text)} (error ${error?.code ?? 'none'}, cloud calls: ${cloudCalls})`,
+}))
+
 // --- scoped keyword routing ------------------------------------------------
 await scenario('anyKeywords routes a matching user turn', {
   route: [{ model: 'local-small', anyKeywords: ['confidential'] }],
