@@ -65,7 +65,7 @@ pnpm run build   # lib/index.js + lib/types
 The composition spec builds the package and mounts it through a real Loader;
 keep it green — it is the only test that exercises the shipped artifact.
 `node scripts/verify-live-routing.mjs` exercises the shipped `lib/index.js`
-against a real Ollama (twelve scenarios: purposes, keyword scopes, both
+against a real Ollama (thirteen scenarios: purposes, keyword scopes, both
 fallback policies, cancellation, and the OpenAI-compatible route).
 
 ## Install
