@@ -2,11 +2,11 @@
 
 ## Unreleased
 
-## 0.1.1 — 2026-12-11
+## 0.1.0 — 2026-12-11
 
-First public release. `0.1.0` was uploaded but the registry kept it as a
-staged version that the CLI cannot see or approve, so the same content ships as
-`0.1.1`; no `0.1.0` is installed by anyone.
+First public release. The registry staged the first upload and the CLI could
+not list or approve that stage; approving the pending release in the browser
+published it as `0.1.0`.
 
 Hardened fork of `dsh-local-ai` 0.2.35 (Apache-2.0; see NOTICE). The provider
 adapters, admission control, wire serialization, and sanitization are upstream
