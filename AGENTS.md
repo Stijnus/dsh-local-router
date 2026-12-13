@@ -26,9 +26,23 @@ change does not reintroduce the upstream defects.
 - `src/adapter.ts`, `openai-adapter.ts`, `limits.ts`, `ollama.ts`, `health.ts`,
   `serialize.ts`, `translate.ts`, `openai*.ts`, `sanitize.ts` — **upstream,
   unchanged**. Do not edit them for routing work; routing belongs in the three
-  fork-owned files.
-- `test/route.spec.ts`, `test/config.spec.ts` — fork-owned; keep the cases that
-  pin the fixed defects.
+  fork-owned files. Local deviations, each pinning a live defect:
+  - `ollama.ts`: `deleteVoid` replaces upstream `deleteJson` (Ollama's
+    `/api/delete` answers 2xx with an empty body); a 400 whose body reports a
+    context-size overflow is classified `CONTEXT_WINDOW_EXCEEDED`, the code the
+    harness's compaction engine recovers from; `contextFactsOf` reads the tag's
+    pinned `num_ctx` and the architecture maximum from one `/api/show`.
+  - `adapter.ts`: installed models with no `models` mapping are advertised
+    (`autoDiscover`); a model's real window resolves mapping → tag `num_ctx` →
+    `min(architecture, autoContextWindow)` → `defaultContextWindow`; the real
+    window is cached and re-sent as `options.num_ctx`, while `resolveModel`
+    advertises `real + compactionHeadroom` and `defaultMaxTokens` is clamped to
+    the real window.
+  - `serialize.ts`: emits `options.num_ctx` (when known) and `truncate: false`
+    by default, so an over-long prompt fails instead of silently losing the
+    system prompt and oldest turns.
+- `test/route.spec.ts`, `test/config.spec.ts`, `test/context.spec.ts` —
+  fork-owned; keep the cases that pin the fixed defects.
 
 ## Hard rules
 
@@ -43,6 +57,22 @@ change does not reintroduce the upstream defects.
   fallback and fail-closed error emits a `RouteEvent` and is counted.
 - **A cancellation is not a failure.** Forward the terminal `aborted` chunk;
   never start a cloud call for a request the caller cancelled.
+- **An overflow is not a cloud fallback.** `CONTEXT_WINDOW_EXCEEDED` is
+  rethrown from every routing path (like `IMAGE_OFFLOAD_REQUIRED`) so the
+  harness's compaction engine compacts and retries; answering it from the cloud
+  would both skip compaction and leak a locally routed request.
+- **Never send a window the server will not allocate.** `options.num_ctx` is
+  always the real window; `resolveModel` advertises `real + compactionHeadroom`
+  because compaction-basic's cloud-sized default reserve otherwise leaves a
+  local model no pressure budget. The allowance must match the preset's
+  `headroomTokens`; too large compacts too late.
+- **A summary must fit its model.** A `purpose: compaction` route is skipped
+  (the call stays on the session's route) when the estimated prompt plus a
+  summary reserve exceeds the target's real window. Never let a purpose rule
+  summarize a larger history than its model can hold.
+- **Capability probes stay out of the generation slot.** `request()` reads the
+  cached window; it must not call `/api/show` while holding a gate slot, or a
+  saturated provider deadlocks behind its own probe.
 - **`IMAGE_OFFLOAD_REQUIRED` is always rethrown**, never answered from the
   cloud.
 - **Mark every re-route.** `rerouteOptions` stamps `ROUTED_MARKER`; the decision
@@ -58,7 +88,7 @@ change does not reintroduce the upstream defects.
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 186 tests
+pnpm run check   # typecheck src+test, then 216 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 
@@ -67,6 +97,12 @@ keep it green — it is the only test that exercises the shipped artifact.
 `node scripts/verify-live-routing.mjs` exercises the shipped `lib/index.js`
 against a real Ollama (thirteen scenarios: purposes, keyword scopes, both
 fallback policies, cancellation, and the OpenAI-compatible route).
+`node scripts/verify-live-context.mjs` exercises the zero-config path against
+the shipped artifact and a real Ollama (ten scenarios): discovery with no
+`models` mapping, the real window (tag-pinned `num_ctx` / architecture cap), the
+compaction allowance on top, the matching `num_ctx` on the wire,
+`truncate: false`, and the overflow 400 classified as
+`CONTEXT_WINDOW_EXCEEDED`.
 
 ## Install
 

@@ -33,8 +33,8 @@ function deps(overrides: Partial<WebDeps> = {}): WebDeps {
 }
 
 describe('buildState', () => {
-  it('reports counters, models, backends and the raw rules', () => {
-    const state = buildState(deps())
+  it('reports counters, models, backends and the raw rules', async () => {
+    const state = await buildState(deps())
     expect(state.stats).toMatchObject({ routed: 4, fallbacks: 1, failures: 0 })
     expect(state.models).toEqual([{ name: 'local-small', model: 'qwen2.5:3b' }])
     expect(state.backends).toEqual([{ name: 'lmstudio', providerId: 'openai:lmstudio' }])
@@ -45,8 +45,33 @@ describe('buildState', () => {
     ])
   })
 
-  it('never exposes a backend API key', () => {
-    expect(JSON.stringify(buildState(deps()))).not.toContain('secret-token')
+  it('never exposes a backend API key', async () => {
+    expect(JSON.stringify(await buildState(deps()))).not.toContain('secret-token')
+  })
+
+  it('suggests downloaded ids the aliases do not already cover', async () => {
+    const state = await buildState(deps({
+      catalog: async () => [
+        // The alias target: already represented as `local-small`.
+        { name: 'qwen2.5:3b' },
+        // The alias name: a name collision must not duplicate the entry.
+        { name: 'local-small' },
+        { name: 'gpt-oss:20b' },
+        { name: 'moondream:latest' },
+      ],
+    }))
+    expect(state.models).toEqual([
+      { name: 'local-small', model: 'qwen2.5:3b' },
+      { name: 'gpt-oss:20b', model: 'gpt-oss:20b' },
+      { name: 'moondream:latest', model: 'moondream:latest' },
+    ])
+  })
+
+  it('keeps the aliases when discovery fails', async () => {
+    const state = await buildState(deps({
+      catalog: async () => { throw new Error('ollama down') },
+    }))
+    expect(state.models).toEqual([{ name: 'local-small', model: 'qwen2.5:3b' }])
   })
 })
 

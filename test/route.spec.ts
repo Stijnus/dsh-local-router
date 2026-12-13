@@ -13,7 +13,7 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveConfig } from '../src/config.ts'
 import type { ResolvedRouteRule, RouteRule } from '../src/config.ts'
-import { decideRoute, isImageOffloadRequired, isRouted, requestText, routeLocal, ruleMatches } from '../src/route.ts'
+import { decideRoute, estimatedRequestTokens, isImageOffloadRequired, isRouted, requestText, routeLocal, ruleMatches } from '../src/route.ts'
 import type { RouteEvent } from '../src/route.ts'
 
 // Host-shaped GenerateOptions: the purpose union is augmentable, so the
@@ -71,6 +71,15 @@ describe('scopedText and ruleMatches', () => {
     expect(ruleMatches(rule({ model: 'local', purpose: 'compaction' }), options({ purpose: 'compaction' }))).toBe(true)
     expect(ruleMatches(rule({ model: 'local', anyKeywords: ['CONFIDENTIAL'] }), options())).toBe(true)
     expect(ruleMatches(rule({ model: 'local', anyKeywords: ['nomatch'] }), options())).toBe(false)
+  })
+
+  it('prices text, reasoning, tool calls, and tool schemas for a capacity check', () => {
+    const request = options({
+      system: 'x'.repeat(400),
+      messages: [userMessage('y'.repeat(400))],
+      tools: [{ name: 'read', description: 'd', parameters: { type: 'object', properties: {} } }],
+    })
+    expect(estimatedRequestTokens(request)).toBeGreaterThanOrEqual(200)
   })
 
   it('requires every allKeywords entry and rejects noneKeywords', () => {
@@ -251,6 +260,47 @@ describe('routeLocal', () => {
       }
     }
     await expect(consume()).rejects.toMatchObject({ code: 'IMAGE_OFFLOAD_REQUIRED' })
+    expect(cloud).not.toHaveBeenCalled()
+  })
+
+  it('never answers a context overflow with a silent cloud call', async () => {
+    // CONTEXT_WINDOW_EXCEEDED is the harness's recoverable-overflow signal: its
+    // compaction engine compacts and retries. A cloud fallback here would both
+    // skip compaction and leak a locally routed request.
+    async function* overflow(): AsyncGenerator<StreamChunk> {
+      yield {
+        type: 'finish',
+        reason: {
+          kind: 'error',
+          failure: { message: 'request exceeds the available context size', code: 'CONTEXT_WINDOW_EXCEEDED' },
+        },
+      }
+    }
+    const cloud = vi.fn(async function* cloudStream(): AsyncGenerator<StreamChunk> {
+      yield { type: 'text-delta', index: 0, text: 'cloud' }
+    })
+    const consume = async (): Promise<void> => {
+      for await (const _chunk of routeLocal(() => overflow(), options(), DECISION, () => cloud())) {
+        // drain
+      }
+    }
+    await expect(consume()).rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
+    expect(cloud).not.toHaveBeenCalled()
+  })
+
+  it('never answers a thrown context overflow with a silent cloud call', async () => {
+    async function* throwOverflow(): AsyncGenerator<StreamChunk> {
+      throw new LlmError('request exceeds the available context size', 'CONTEXT_WINDOW_EXCEEDED')
+    }
+    const cloud = vi.fn(async function* cloudStream(): AsyncGenerator<StreamChunk> {
+      yield { type: 'text-delta', index: 0, text: 'cloud' }
+    })
+    const consume = async (): Promise<void> => {
+      for await (const _chunk of routeLocal(() => throwOverflow(), options(), DECISION, () => cloud())) {
+        // drain
+      }
+    }
+    await expect(consume()).rejects.toMatchObject({ code: 'CONTEXT_WINDOW_EXCEEDED' })
     expect(cloud).not.toHaveBeenCalled()
   })
 

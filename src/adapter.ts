@@ -15,11 +15,11 @@ import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelIn
 import type { AttachmentStore, ImageRequestTarget } from '@deepseek-ai/dsh-attachment'
 import { idleWatchdog, timeoutOf } from '@deepseek-ai/dsh-timeout'
 import { sanitizeEndpoint } from './sanitize.ts'
-import { hasVision, listModels as listOllamaModels, postStream, readNdjsonLines, showModel } from './ollama.ts'
-import type { FetchLike } from './ollama.ts'
+import { contextFactsOf, listModels as listOllamaModels, postStream, readNdjsonLines, showModel } from './ollama.ts'
+import type { FetchLike, OllamaContextFacts } from './ollama.ts'
 import { serializeRequest } from './serialize.ts'
 import { translate } from './translate.ts'
-import type { ResolvedConfig } from './config.ts'
+import type { ResolvedConfig, ResolvedModelMapping } from './config.ts'
 import { effectiveTimeoutMs, isCompactionRequest, RequestGate } from './limits.ts'
 
 /** Idle-timeout abort code stamped onto a stalled stream's timeout reason. */
@@ -50,12 +50,6 @@ export interface OllamaAdapterOptions {
 /** The single provider route this adapter owns. */
 export const OLLAMA_PROVIDER = 'ollama'
 
-/** Reverse a model mapping: Ollama model id → harness-visible name. */
-function harnessNameOf(resolved: ResolvedConfig, ollamaName: string): string {
-  const mapping = resolved.models.find(entry => entry.model === ollamaName)
-  return mapping?.name ?? ollamaName
-}
-
 /** Advertise one configured or discovered local model with its input modalities. */
 function modelInfo(provider: string, id: string, name: string, vision: boolean): LlmModelInfo {
   return { provider, id, name, inputModalities: vision ? ['text', 'image'] : ['text'] }
@@ -70,9 +64,19 @@ export class OllamaAdapter extends LlmAdapter {
   /**
    * `/api/show` capability cache keyed by `baseURL|model`, so a conversation
    * that resolves the same model repeatedly probes once per TTL window instead
-   * of once per request. Pull/remove invalidate explicitly.
+   * of once per request. A failed probe is cached too, so a down server is not
+   * retried on every request inside the window. Pull/remove invalidate.
    */
-  private readonly visionCache = new Map<string, { readonly vision: boolean; readonly at: number }>()
+  private readonly factsCache = new Map<string, { readonly facts: OllamaContextFacts; readonly at: number }>()
+
+  /**
+   * Windows already advertised to the harness, keyed by harness model name.
+   * The stream path reads this synchronously: probing `/api/show` while a
+   * generation slot is held would deadlock a saturated provider behind its own
+   * capability request. `resolveModel`/`listModels` fill it before any stream
+   * the harness starts, and pull/remove clear it.
+   */
+  private readonly windows = new Map<string, number>()
 
   /** Admission control shared by every stream this provider serves. */
   private gate: RequestGate | undefined
@@ -92,34 +96,88 @@ export class OllamaAdapter extends LlmAdapter {
    */
   invalidateVision(name?: string): void {
     if (name === undefined) {
-      this.visionCache.clear()
+      this.factsCache.clear()
+      this.windows.clear()
       return
     }
-    for (const key of [...this.visionCache.keys()]) {
-      if (key.endsWith(`|${name}`)) this.visionCache.delete(key)
+    for (const key of [...this.factsCache.keys()]) {
+      if (key.endsWith(`|${name}`)) this.factsCache.delete(key)
     }
+    // The windows map is keyed by harness name, not wire id; a targeted pull or
+    // removal is rare and cheap to reset completely.
+    this.windows.clear()
   }
 
-  /** Probe one model's `/api/show` capabilities; failures degrade to text-only. */
-  private async visionOf(resolved: ResolvedConfig, name: string, signal?: AbortSignal): Promise<boolean> {
-    if (!resolved.vision) return false
+  /** Cache key for one harness-visible model's advertised window. */
+  private windowKey(resolved: ResolvedConfig, model: string): string {
+    return `${resolved.baseURL}|${model}`
+  }
+
+  /**
+   * Probe one model's `/api/show` facts (input modalities and both context
+   * sizes); a failure degrades to "no facts" and is cached for the TTL.
+   * @param name - the Ollama model id.
+   */
+  private async factsOf(resolved: ResolvedConfig, name: string, signal?: AbortSignal): Promise<OllamaContextFacts | undefined> {
     const key = `${resolved.baseURL}|${name}`
     const ttl = resolved.visionCacheTtlMs
     if (ttl > 0) {
-      const cached = this.visionCache.get(key)
-      if (cached !== undefined && Date.now() - cached.at < ttl) return cached.vision
+      const cached = this.factsCache.get(key)
+      if (cached !== undefined && Date.now() - cached.at < ttl) return cached.facts
     }
-    let vision = false
+    let facts: OllamaContextFacts | undefined
     try {
-      const show = await showModel(resolved.baseURL, name, this.fetchImpl(), signal)
-      vision = hasVision(show.capabilities)
+      facts = contextFactsOf(await showModel(resolved.baseURL, name, this.fetchImpl(), signal))
     } catch {
-      vision = false
+      facts = undefined
     }
-    // Failures are cached too: a down server must not be probed per request
-    // inside the TTL window.
-    if (ttl > 0) this.visionCache.set(key, { vision, at: Date.now() })
-    return vision
+    if (ttl > 0) this.factsCache.set(key, { facts: facts ?? { vision: false }, at: Date.now() })
+    return facts
+  }
+
+  /**
+   * The real (allocated) window for one harness-visible model, probing
+   * `/api/show` when it is not cached yet. The router uses it to keep an
+   * auxiliary summary off a local model that cannot fit the replayed history.
+   * @param model - the harness-visible model name.
+   */
+  async realWindowOf(model: string): Promise<number> {
+    const resolved = this.options.config()
+    const cached = this.windows.get(this.windowKey(resolved, model))
+    if (cached !== undefined) return cached
+    const mapping = resolved.models.find(entry => entry.name === model)
+    const real = await this.windowOf(resolved, mapping?.model ?? model, mapping)
+    this.windows.set(this.windowKey(resolved, model), real)
+    return real
+  }
+
+  /**
+   * The context window the harness is told about for one Ollama model.
+   *
+   * Precedence:
+   * 1. an explicit `models[].contextWindow`;
+   * 2. the size a custom tag pins with `PARAMETER num_ctx` (the size Ollama
+   *    will actually allocate);
+   * 3. the architecture maximum, capped at `autoContextWindow` so a 1M-token
+   *    model does not silently force a giant KV cache;
+   * 4. `defaultContextWindow` when the server reports nothing.
+   *
+   * @param resolved - the running config.
+   * @param ollamaName - the wire model id.
+   * @param mapping - the explicit mapping for this harness name, if any.
+   */
+  private async windowOf(
+    resolved: ResolvedConfig,
+    ollamaName: string,
+    mapping?: ResolvedModelMapping,
+    signal?: AbortSignal,
+    facts?: OllamaContextFacts,
+  ): Promise<number> {
+    if (mapping?.contextWindow !== undefined) return mapping.contextWindow
+    const shown = facts ?? await this.factsOf(resolved, ollamaName, signal)
+    if (shown?.pinnedContext !== undefined) return shown.pinnedContext
+    if (shown?.nativeContext !== undefined) return Math.min(shown.nativeContext, resolved.autoContextWindow)
+    return resolved.defaultContextWindow
   }
 
   override providerInfo(provider: string): LlmProviderInfo {
@@ -128,14 +186,39 @@ export class OllamaAdapter extends LlmAdapter {
 
   override async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
     const resolved = this.options.config()
-    const models = await listOllamaModels(resolved.baseURL, this.fetchImpl()).catch(() => [])
-    const list = models.length > 0 ? models : resolved.models.map(entry => ({ name: entry.model, model: entry.model, size: 0, digest: '' }))
-    const probes = await Promise.all(list.map(model => this.visionOf(resolved, model.name)))
-    return list.map((model, index) => modelInfo(
+    const installed = await listOllamaModels(resolved.baseURL, this.fetchImpl()).catch(() => [])
+    // Configured aliases always exist, even before their model is pulled; every
+    // installed model the aliases do not claim follows, so a downloaded model
+    // is selectable with no mapping (the "no extra setup" path).
+    const entries: Array<{ name: string; model: string }> = []
+    const names = new Set<string>()
+    for (const mapping of resolved.models) {
+      if (names.has(mapping.name)) continue
+      names.add(mapping.name)
+      entries.push({ name: mapping.name, model: mapping.model })
+    }
+    if (resolved.autoDiscover) {
+      const claimed = new Set(resolved.models.map(mapping => mapping.model))
+      for (const model of installed) {
+        if (names.has(model.name) || claimed.has(model.name)) continue
+        names.add(model.name)
+        entries.push({ name: model.name, model: model.name })
+      }
+    }
+    const facts = await Promise.all(entries.map(entry => this.factsOf(resolved, entry.model)))
+    const windows = await Promise.all(entries.map((entry, index) => this.windowOf(
+      resolved,
+      entry.model,
+      resolved.models.find(mapping => mapping.name === entry.name),
+      undefined,
+      facts[index],
+    )))
+    entries.forEach((entry, index) => this.windows.set(this.windowKey(resolved, entry.name), windows[index]!))
+    return entries.map((entry, index) => modelInfo(
       provider,
-      harnessNameOf(resolved, model.name),
-      harnessNameOf(resolved, model.name),
-      probes[index] === true,
+      entry.name,
+      entry.name,
+      resolved.vision && facts[index]?.vision === true,
     ))
   }
 
@@ -147,14 +230,22 @@ export class OllamaAdapter extends LlmAdapter {
     const resolved = this.options.config()
     const mapping = resolved.models.find(entry => entry.name === model)
     const ollamaName = mapping?.model ?? model
-    const vision = await this.visionOf(resolved, ollamaName, signal)
+    const facts = await this.factsOf(resolved, ollamaName, signal)
+    const realWindow = await this.windowOf(resolved, ollamaName, mapping, signal, facts)
+    // `num_ctx` must stay the real allocation; the harness's compaction policy
+    // is the only consumer of the advertised number.
+    this.windows.set(this.windowKey(resolved, model), realWindow)
+    const configuredMaxTokens = mapping?.maxTokens ?? resolved.maxTokens
+    // A model can never emit more tokens than its whole window; clamp so a
+    // misconfigured pair cannot produce a request the server rejects.
+    const defaultMaxTokens = Math.max(1, Math.min(configuredMaxTokens, realWindow))
     return {
       provider,
       id: model,
       name: model,
-      inputModalities: vision ? ['text', 'image'] : ['text'],
-      context: { contextWindow: mapping?.contextWindow ?? resolved.defaultContextWindow },
-      defaultMaxTokens: mapping?.maxTokens ?? resolved.maxTokens,
+      inputModalities: resolved.vision && facts?.vision === true ? ['text', 'image'] : ['text'],
+      context: { contextWindow: realWindow + resolved.compactionHeadroom },
+      defaultMaxTokens,
     }
   }
 
@@ -222,7 +313,13 @@ export class OllamaAdapter extends LlmAdapter {
     signal: AbortSignal,
   ): AsyncIterable<StreamChunk> {
     const imagesByRef = await this.prepareImages(options, resolved, signal)
-    const body = serializeRequest(options, resolved, imagesByRef)
+    // The harness prices compaction against the window `resolveModel`
+    // advertised; send the same number as `num_ctx` so Ollama actually
+    // allocates that window instead of its tag/default size. Read it from the
+    // cache: probing `/api/show` here would hold this generation slot across a
+    // capability round-trip and let a saturated provider deadlock itself.
+    const body = serializeRequest(options, resolved, imagesByRef,
+      resolved.numCtx ? this.windows.get(this.windowKey(resolved, options.model)) : undefined)
     let response: Response
     try {
       response = await postStream(resolved.baseURL, '/api/chat', body, this.fetchImpl(), signal)

@@ -20,15 +20,18 @@
  * Fallback semantics: a local attempt that fails before the first visible
  * token is retried on the cloud only when the rule's policy is `cloud`. With
  * `error` it fails closed, so a confidential rule can never silently reach a
- * remote provider. A cancelled request never falls back. Mid-stream failures
- * are forwarded, never retracted.
+ * remote provider. A cancelled request never falls back, and neither does a
+ * context overflow: that error carries `CONTEXT_WINDOW_EXCEEDED`, the signal
+ * for the harness's compaction engine to compact the session and retry, and
+ * answering it from the cloud would defeat both routing and compaction.
+ * Mid-stream failures are forwarded, never retracted.
  * @module dsh-local-router/route
  */
 
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { IMAGE_OFFLOAD_REQUIRED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
+import { CONTEXT_WINDOW_EXCEEDED_CODE, IMAGE_OFFLOAD_REQUIRED_CODE, LlmError } from '@deepseek-ai/dsh-llm'
 import { OLLAMA_PROVIDER } from './adapter.ts'
-import type { FallbackPolicy, KeywordScope, ResolvedConfig, ResolvedRouteRule } from './config.ts'
+import type { FallbackPolicy, KeywordScope, ResolvedConfig, ResolvedRouteRule, RoutePurpose } from './config.ts'
 
 /** Marks an options object this plugin already re-routed (and any peer may honor). */
 export const ROUTED_MARKER: symbol = Symbol.for('dsh-local-router.routed')
@@ -61,6 +64,19 @@ export interface RouteIO {
  */
 export function isImageOffloadRequired(failure: { readonly code?: string } | undefined): boolean {
   return failure?.code === IMAGE_OFFLOAD_REQUIRED_CODE
+}
+
+/**
+ * Whether a failure is the harness's context-overflow circuit: the request did
+ * not fit the model's window. That is recoverable by compacting the session,
+ * so it must reach the harness instead of being answered by the cloud — a
+ * cloud fallback would both lose the local window's history pricing and leak a
+ * request the caller routed locally.
+ * @param failure - the finish reason's failure facts, or a thrown error's shape.
+ * @returns true for `CONTEXT_WINDOW_EXCEEDED`.
+ */
+export function isContextWindowExceeded(failure: { readonly code?: string } | undefined): boolean {
+  return failure?.code === CONTEXT_WINDOW_EXCEEDED_CODE
 }
 
 /**
@@ -200,6 +216,8 @@ export interface RouteDecision {
   readonly model: string
   /** What to do if the local attempt fails before content. */
   readonly onFailure: FallbackPolicy
+  /** The auxiliary purpose the rule matched, when it matched one. */
+  readonly purpose?: RoutePurpose
 }
 
 /**
@@ -215,10 +233,35 @@ export function decideRoute(options: GenerateOptions<string>, resolved: Resolved
   if (isLocalProvider(options.provider, resolved)) return undefined
   for (const rule of resolved.route) {
     if (ruleMatches(rule, options)) {
-      return { provider: rule.provider, model: rule.model, onFailure: rule.onFailure }
+      return {
+        provider: rule.provider,
+        model: rule.model,
+        onFailure: rule.onFailure,
+        ...rule.purpose === undefined ? {} : { purpose: rule.purpose },
+      }
     }
   }
   return undefined
+}
+
+/**
+ * Rough prompt size in tokens: visible text plus tool schemas, at the usual
+ * four characters per token. The harness's own meter is an estimate too; this
+ * one only decides whether an auxiliary summary can possibly fit a local
+ * window, and an under-estimate still fails into the overflow-recovery path.
+ * @param options - the request to price.
+ * @returns the estimated prompt tokens.
+ */
+export function estimatedRequestTokens(options: GenerateOptions<string>): number {
+  let characters = options.system?.length ?? 0
+  for (const message of options.messages ?? []) {
+    for (const block of message.content) {
+      if (block.type === 'text' || block.type === 'reasoning') characters += block.text.length
+      else if (block.type === 'tool-call') characters += block.name.length + block.arguments.length
+    }
+  }
+  if (options.tools !== undefined) characters += JSON.stringify(options.tools).length
+  return Math.ceil(characters / 4)
 }
 
 /**
@@ -310,6 +353,11 @@ export async function* routeLocal(
           if (isImageOffloadRequired(chunk.reason.failure)) {
             throw LlmError.fromFailure(chunk.reason.failure)
           }
+          // Overflow recovery is the harness's job: forward the failure so its
+          // compaction engine can compact and retry, never answer it remotely.
+          if (isContextWindowExceeded(chunk.reason.failure)) {
+            throw LlmError.fromFailure(chunk.reason.failure)
+          }
           // A cancelled request is the caller's decision: forward the terminal
           // chunk instead of starting a cloud call the caller did not ask for.
           if (chunk.reason.kind === 'aborted' || options.signal?.aborted === true) {
@@ -341,6 +389,7 @@ export async function* routeLocal(
       throw error
     }
     if (isImageOffloadRequired(error as { code?: string } | undefined)) throw error
+    if (isContextWindowExceeded(error as { code?: string } | undefined)) throw error
     if (options.signal?.aborted === true || failureCodeOf(error) === 'ABORTED') throw error
     const code = failureCodeOf(error)
     const reason = error instanceof Error ? error.message : String(error)

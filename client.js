@@ -39,15 +39,18 @@ window.__ModuleLoader__.load({
       '.lr-rule__index{font-size:11px;font-weight:600;color:var(--dsw-alias-label-secondary);min-width:5.5rem}',
       '.lr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:8px}',
       '.lr-field{display:grid;gap:4px;font-size:11px;color:var(--dsw-alias-label-secondary)}',
-      '.lr-section :is(input,select){box-sizing:border-box;min-height:30px;width:100%;padding:4px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-fill-l3);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}',
+      '.lr-model{display:grid;gap:2px}',
+      '.lr-model__map{font-size:10px;line-height:14px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}',
+      '.lr-section :is(input,select){box-sizing:border-box;min-height:30px;width:100%;padding:4px 8px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px}',
       '.lr-section :is(input,select):focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
-      '.lr-section button{box-sizing:border-box;min-height:30px;padding:4px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-fill-l3);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}',
+      '.lr-section button{box-sizing:border-box;min-height:30px;padding:4px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;cursor:pointer}',
       '.lr-section button:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}',
       '.lr-section button:disabled{opacity:.5;cursor:default}',
-      '.lr-section button.lr-primary{background:var(--dsw-alias-brand-primary);border-color:transparent;color:var(--dsw-alias-label-on-brand,var(--dsw-alias-brand-primary-contrast,#fff))}',
+      '.lr-section button.lr-primary{background:var(--dsw-alias-brand-primary);border-color:transparent;color:var(--dsw-alias-label-primary-inverted)}',
+      '.lr-section button.lr-primary:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}',
       '.lr-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
       '.lr-status{font-size:12px;line-height:18px}',
-      '.lr-status--error{color:var(--dsw-alias-state-error-primary,var(--dsw-alias-state-warning-primary))}',
+      '.lr-status--error{color:var(--dsw-alias-state-error-primary)}',
       '.lr-status--ok{color:var(--dsw-alias-label-secondary)}',
       '.lr-empty{padding:14px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
       '.lr-check{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-primary)}',
@@ -77,6 +80,7 @@ window.__ModuleLoader__.load({
         remove: 'Remove',
         add: 'Add rule',
         model: 'Model',
+        mapsTo: '→ {model}',
         provider: 'Provider',
         purpose: 'Purpose',
         scope: 'Reads',
@@ -98,7 +102,7 @@ window.__ModuleLoader__.load({
         unavailable: 'Routing settings are unavailable in this profile.',
         dirty: 'Unsaved changes.',
         baseURL: 'Local API',
-        noModels: 'No local model names are configured; type a model id.',
+        noModels: 'No local model names are available; type an Ollama model id.',
         noSave: 'This profile cannot save plugin configuration.',
       },
       zh: {
@@ -120,6 +124,7 @@ window.__ModuleLoader__.load({
         remove: '删除',
         add: '添加规则',
         model: '模型',
+        mapsTo: '→ {model}',
         provider: '提供方',
         purpose: '用途',
         scope: '匹配范围',
@@ -141,7 +146,7 @@ window.__ModuleLoader__.load({
         unavailable: '当前配置档不支持路由设置。',
         dirty: '有未保存的修改。',
         baseURL: '本地 API',
-        noModels: '未配置本地模型名，可直接填写模型 id。',
+        noModels: '没有可用的本地模型名，可直接填写 Ollama 模型 id。',
         noSave: '当前配置档无法保存插件配置。',
       },
     }
@@ -217,6 +222,9 @@ window.__ModuleLoader__.load({
     function RuleEditor({ t, index, rule, providers, models, onChange, onMove, onRemove, first, last }) {
       const field = (label, control) => h('label', { className: 'lr-field' }, label, control)
       const set = patch => onChange({ ...rule, ...patch })
+      // An alias is a harness-visible name; show the Ollama id it resolves to,
+      // so `local-small` is not mistaken for a downloaded model of its own.
+      const mapping = models.find(entry => entry.name === rule.model)
 
       return h('div', { className: 'lr-rule' },
         h('div', { className: 'lr-rule__top' },
@@ -226,12 +234,17 @@ window.__ModuleLoader__.load({
           h('button', { type: 'button', onClick: onRemove }, t('remove')),
         ),
         h('div', { className: 'lr-grid' },
-          field(t('model'), h('input', {
-            value: rule.model,
-            list: 'lr-model-names',
-            placeholder: 'qwen2.5:3b',
-            onChange: event => set({ model: event.target.value }),
-          })),
+          field(t('model'), h('span', { className: 'lr-model' },
+            h('input', {
+              value: rule.model,
+              list: 'lr-model-names',
+              placeholder: 'qwen2.5:3b',
+              onChange: event => set({ model: event.target.value }),
+            }),
+            mapping !== undefined && mapping.model !== mapping.name
+              ? h('span', { className: 'lr-model__map' }, t('mapsTo').replace('{model}', mapping.model))
+              : null,
+          )),
           field(t('provider'), h('select', { value: rule.provider, onChange: event => set({ provider: event.target.value }) },
             h('option', { value: '' }, `ollama (${t('inherit')})`),
             providers.filter(id => id !== 'ollama').map(id => h('option', { key: id, value: id }, id)),

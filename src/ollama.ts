@@ -66,9 +66,35 @@ export function endpointUrl(baseURL: string, path: string): string {
   return `${baseURL}${path}`
 }
 
-/** Map an HTTP status to a stable LlmError code. */
-export function httpErrorCode(status: number): BuiltinLlmFailureCode {
-  if (status === 400) return 'INVALID_REQUEST'
+/**
+ * Whether an Ollama error message reports a request that did not fit the
+ * model's context. Ollama answers 400 with variants of "request (N tokens)
+ * exceeds the available context size"; that is the harness's
+ * `CONTEXT_WINDOW_EXCEEDED` condition, which its compaction engine can recover
+ * from (compact the history and retry), unlike a plain invalid request.
+ * @param message - the provider-supplied error text.
+ * @returns true when the request exceeded the context window.
+ */
+export function isContextOverflowMessage(message: string): boolean {
+  return /exceeds the available context size|context (?:length|size|window)[^.]{0,40}(?:exceed|too (?:large|long|small))|too many tokens|prompt is too long/i
+    .test(message)
+}
+
+/**
+ * Map an HTTP status to a stable LlmError code. A 400 whose body names a
+ * context overflow is upgraded to `CONTEXT_WINDOW_EXCEEDED`, the code the
+ * harness's compaction circuit watches for; every other 400 stays
+ * `INVALID_REQUEST`.
+ * @param status - the HTTP status.
+ * @param message - the provider's error text, when one was parsed.
+ * @returns the failure code.
+ */
+export function httpErrorCode(status: number, message?: string): BuiltinLlmFailureCode {
+  if (status === 400) {
+    return message !== undefined && isContextOverflowMessage(message)
+      ? 'CONTEXT_WINDOW_EXCEEDED'
+      : 'INVALID_REQUEST'
+  }
   if (status >= 500) return 'SERVER'
   return `HTTP_${status}`
 }
@@ -82,7 +108,7 @@ async function throwHttpError(response: Response, context: string): Promise<neve
   } catch {
     // Only swallow error-body parsing: the HTTP status still identifies the failure.
   }
-  throw new LlmError(message, httpErrorCode(response.status), { status: response.status })
+  throw new LlmError(message, httpErrorCode(response.status, message), { status: response.status })
 }
 
 /** Send a GET request and parse the JSON response. */
@@ -119,14 +145,19 @@ export async function postJson<T>(
   return response.json() as Promise<T>
 }
 
-/** Send a DELETE request and parse the JSON response. */
-export async function deleteJson<T>(
+/**
+ * Send a DELETE request whose 2xx response carries no meaningful body.
+ * Ollama's `/api/delete` answers with an empty body, so decoding it as JSON
+ * fails (`Unexpected end of JSON input`) a request the server already
+ * completed. A non-2xx response still fails loud through {@link throwHttpError}.
+ */
+export async function deleteVoid(
   baseURL: string,
   path: string,
   body: unknown,
   fetchImpl: FetchLike,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<void> {
   const response = await fetchImpl(endpointUrl(baseURL, path), {
     method: 'DELETE',
     headers: { 'content-type': 'application/json', accept: 'application/json', ...attributionHeaders() },
@@ -134,7 +165,16 @@ export async function deleteJson<T>(
     ...signal === undefined ? {} : { signal },
   })
   if (!response.ok) await throwHttpError(response, endpointUrl(baseURL, path))
-  return response.json() as Promise<T>
+  // Release the unread body so the connection is reused instead of buffered.
+  // The success body is contractually empty, but tolerate any shape here.
+  const stream = response.body
+  if (stream !== null) {
+    try {
+      await stream.cancel()
+    } catch {
+      // Already consumed or errored: nothing left to release.
+    }
+  }
 }
 
 /**
@@ -188,14 +228,14 @@ export async function showModel(
   return postJson<OllamaShowResult>(baseURL, '/api/show', { name }, fetchImpl, signal)
 }
 
-/** Remove one model via `/api/delete`. */
+/** Remove one model via `/api/delete`; an empty 2xx body means success. */
 export async function removeModel(
   baseURL: string,
   name: string,
   fetchImpl: FetchLike,
   signal?: AbortSignal,
 ): Promise<void> {
-  await deleteJson<{ status?: string }>(baseURL, '/api/delete', { name }, fetchImpl, signal)
+  await deleteVoid(baseURL, '/api/delete', { name }, fetchImpl, signal)
 }
 
 /** Query the Ollama server version via `/api/version`. */
@@ -278,4 +318,50 @@ export function contextLengthOf(show: OllamaShowResult): number | undefined {
     }
   }
   return undefined
+}
+
+/**
+ * Read the context size a model tag pins in its own parameters (`num_ctx`).
+ * A custom tag (`ollama create` with `PARAMETER num_ctx 65536`) already loads
+ * at that size, so the adapter must advertise the same number instead of the
+ * architecture maximum; otherwise the harness believes a window the server
+ * will never allocate.
+ * @param show - the `/api/show` result.
+ * @returns the pinned `num_ctx`, or `undefined` when the tag does not set one.
+ */
+export function pinnedContextSize(show: OllamaShowResult): number | undefined {
+  const parameters = show.parameters
+  if (typeof parameters !== 'string' || parameters.length === 0) return undefined
+  const match = /^\s*num_ctx\s+(\d+)\s*$/mu.exec(parameters)
+  if (match === null) return undefined
+  const value = Number(match[1])
+  return Number.isSafeInteger(value) && value > 0 ? value : undefined
+}
+
+/**
+ * The context facts one `/api/show` probe contributes: input modalities plus
+ * the model's architecture maximum and any tag-pinned `num_ctx`.
+ */
+export interface OllamaContextFacts {
+  /** Whether the model accepts image input. */
+  readonly vision: boolean
+  /** The architecture's trained maximum (`*.context_length`), when reported. */
+  readonly nativeContext?: number
+  /** The size the tag pins (`PARAMETER num_ctx`), when reported. */
+  readonly pinnedContext?: number
+}
+
+/**
+ * Distill the context facts from one `/api/show` result.
+ * @param show - the `/api/show` result.
+ * @returns vision support and the two context sizes, when reported.
+ */
+export function contextFactsOf(show: OllamaShowResult): OllamaContextFacts {
+  const nativeContext = contextLengthOf(show)
+  const pinnedContext = pinnedContextSize(show)
+  return {
+    vision: hasVision(show.capabilities),
+    ...nativeContext === undefined ? {} : { nativeContext },
+    ...pinnedContext === undefined ? {} : { pinnedContext },
+  }
 }

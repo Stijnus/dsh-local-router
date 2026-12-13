@@ -39,6 +39,8 @@ export interface OllamaWireRequest {
   tools?: Array<{ type: 'function'; function: ToolSchema }>
   /** Ollama thinking toggle; omitted lets the model default apply. */
   think?: boolean
+  /** Whether Ollama may drop the oldest messages instead of failing the request. */
+  truncate?: boolean
 }
 
 /** Join the text blocks of a message (used for user/tool-result content). */
@@ -212,15 +214,21 @@ export function serializeMessages(
  * Build the full wire request. Always streaming (`stream: true`); optional
  * fields are omitted rather than sent as null, so Ollama defaults apply.
  * `temperature` resolves request → model mapping → plugin default; `num_predict`
- * is the harness-materialized `maxTokens`.
+ * is the harness-materialized `maxTokens`; `num_ctx` is the context window the
+ * adapter advertised to the harness, so the server allocates the same size the
+ * harness's compaction math assumes.
  * @param options - the harness request (model, history, system, tools, sampling).
  * @param resolved - the resolved plugin config.
+ * @param imagesByRef - resolved image payloads, when the request has images.
+ * @param contextWindow - context size to pin with `num_ctx`; omitted leaves the
+ * tag's own value in force.
  * @returns the `/api/chat` request body.
  */
 export function serializeRequest(
   options: GenerateOptions,
   resolved: ResolvedConfig,
   imagesByRef?: ReadonlyMap<string, string>,
+  contextWindow?: number,
 ): OllamaWireRequest {
   const mapping = resolved.models.find(entry => entry.name === options.model)
   const model = mapping?.model ?? options.model
@@ -236,6 +244,9 @@ export function serializeRequest(
   const ollamaOptions: Record<string, unknown> = {}
   if (temperature !== undefined) ollamaOptions.temperature = temperature
   if (options.maxTokens !== undefined) ollamaOptions.num_predict = options.maxTokens
+  if (contextWindow !== undefined && Number.isSafeInteger(contextWindow) && contextWindow > 0) {
+    ollamaOptions.num_ctx = contextWindow
+  }
   if (options.stop !== undefined && options.stop.length > 0) ollamaOptions.stop = options.stop
 
   const tools = options.tools?.map(tool => ({
@@ -250,5 +261,6 @@ export function serializeRequest(
     ...Object.keys(ollamaOptions).length > 0 ? { options: ollamaOptions } : {},
     ...tools !== undefined && tools.length > 0 ? { tools } : {},
     ...inferredThink === undefined ? {} : { think: inferredThink },
+    truncate: resolved.truncate,
   }
 }

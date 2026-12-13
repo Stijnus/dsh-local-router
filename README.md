@@ -29,6 +29,10 @@ Do not mount this bundle together with `dsh-local-ai`: both register the
 
 - Registers the `ollama` `LlmAdapter` route over Ollama's native `/api/chat`
   NDJSON stream.
+- **Discovers the local library**: every installed Ollama model that no
+  `models` entry claims is advertised in the model picker with the context
+  window the server will actually allocate (see
+  [Zero-config local models](#zero-config-local-models)).
 - Registers one `openai:<name>` route per configured OpenAI-compatible backend
   (LM Studio, vLLM, llama.cpp `--server`) over `/v1/chat/completions` SSE.
 - Routes requests by `purpose` (`compaction`, `session-title`) or by scoped
@@ -43,6 +47,47 @@ Do not mount this bundle together with `dsh-local-ai`: both register the
   other plugins. The section is absent in profiles without a Web UI.
 - Persists the counters in this profile's `plugin-data/dsh-local-router/`, so
   they survive a host restart or a hot reload.
+
+## Zero-config local models
+
+Install the bundle, keep Ollama running, and the whole local library is
+selectable in the model picker with no `models` mapping and no per-model
+tuning:
+
+- **Discovery** — every `/api/tags` entry no alias claims is advertised
+  (`autoDiscover`, default on). A `models` entry is now an *override*: an alias,
+  or an explicit `contextWindow` / `maxTokens` / temperature.
+- **Real windows** — `/api/show` supplies the tag's pinned `num_ctx` and the
+  architecture maximum. The advertised window is, in order: the explicit
+  mapping, the tag's pinned `num_ctx`, the architecture maximum capped at
+  `autoContextWindow` (default 65536), then `defaultContextWindow`.
+- **Matching allocation** — the same number is sent as `options.num_ctx`, so
+  Ollama allocates exactly the real window. Selecting
+  `qwen4-35b-a3b-cloudroom:4bit` (1M card, tag pinned to 32k) allocates 32k,
+  not 8192 or 1M.
+- **Compaction allowance** — `compaction-basic` reserves 65536 headroom tokens
+  by default, so a local window at or below that would never build a pressure
+  budget. The adapter advertises `real window + compactionHeadroom` (default
+  65536) while `num_ctx` keeps the real window, so proactive compaction fires
+  just below the real limit. Set `compactionHeadroom` to your preset's
+  `headroomTokens`, or `0` to report the exact window.
+- **A summary never overflows its own model.** A `purpose: compaction` rule
+  names a model to summarize history with; if the replayed history plus a
+  summary reserve cannot fit that model's real window (typically a 3B model
+  summarizing a large cloud session), the call stays on the session's own
+  route instead of failing the compaction.
+- **Overflow, not silent truncation** — `truncate: false` (default) makes a
+  prompt that does not fit fail with `CONTEXT_WINDOW_EXCEEDED` instead of
+  letting Ollama silently drop the system prompt and the oldest turns. The
+  routing layer forwards that failure (never answers it from the cloud), so the
+  harness's compaction engine compacts the session and retries locally.
+
+The agent preset builds its own `compaction-basic` row, so a profile-level
+`- id: compaction-basic` override does not reach it — that is why the allowance
+exists. If you tune `headroomTokens` inside the preset, set `compactionHeadroom`
+to the same number; an advertised allowance below the real headroom still
+compacts early (safe), an allowance above it compacts too late (the window
+overflows before a summary can run).
 
 ## What changed from upstream
 
@@ -63,18 +108,23 @@ All keys are validated at mount; an invalid value fails the profile load.
 | Key | Default | Meaning |
 |---|---|---|
 | `baseURL` | `http://127.0.0.1:11434` | Ollama HTTP API base URL |
-| `requestTimeoutMs` | `30000` | Idle timeout per chat stream |
+| `requestTimeoutMs` | `300000` | Idle timeout per chat stream |
+| `autoDiscover` | `true` | Advertise installed models no `models` entry claims |
+| `autoContextWindow` | `65536` | Cap for an auto-discovered architecture maximum |
+| `numCtx` | `true` | Send `options.num_ctx` with the advertised window |
+| `truncate` | `false` | Let Ollama drop the oldest messages instead of failing the request |
+| `compactionHeadroom` | `65536` | Allowance added to the advertised window; match the preset's `headroomTokens`, `0` disables |
 | `compactionTimeoutMs` | `1800000` | Idle timeout for `purpose: compaction` |
 | `maxConcurrentRequests` | `2` | Concurrent local generations per provider |
 | `queueTimeoutMs` | `30000` | Queue wait before the fallback policy applies |
 | `graceMs` | `15000` | Kill grace for the health CLI probe |
-| `defaultContextWindow` | `8192` | Context when a model has no exact value |
+| `defaultContextWindow` | `8192` | Context when the server reports nothing |
 | `maxTokens` | `4096` | Output cap when a model has no exact value |
 | `temperature` | — | Default sampling temperature (0..2) |
 | `vision` | `true` | Advertise image input when the model reports it |
 | `visionCacheTtlMs` | `30000` | `/api/show` capability cache |
 | `fallback` | `cloud` | `cloud` or `error` for every rule without its own `onFailure` |
-| `models` | `[]` | Harness-visible name → Ollama model id mapping |
+| `models` | `[]` | Optional harness-visible name → Ollama model id mapping (alias / overrides) |
 | `backends` | `[]` | OpenAI-compatible backends |
 | `route` | `[]` | Routing rules, first match wins |
 
@@ -110,7 +160,11 @@ With a Web UI profile the plugin contributes one Settings section:
   fail-closed reason.
 - **Rules** — add, remove, reorder, and edit `model`, `provider`, `purpose`,
   `scope`, `onFailure`, `any`/`all`/`none` keywords, and `always`. Order matters
-  because rules are first-match-wins.
+  because rules are first-match-wins. The model field suggests the configured
+  aliases first and then the ids installed in Ollama (read from `/api/tags` with
+  a 2 s deadline), and an alias shows the id it resolves to
+  (`local-small → qwen2.5:3b`). When Ollama is unreachable the read degrades to
+  the alias list; any id can still be typed.
 - **Fallback** — the global `cloud` / `error` policy for rules that do not set
   their own.
 
@@ -133,7 +187,8 @@ feature; each is enforced by the code and pinned by a test or a live scenario.
   content has started, a later failure is forwarded and cannot be retracted.
 - **Queue timeouts obey the rule's policy.** With `onFailure: cloud` a
   saturated local provider becomes a cloud call; that is why `fallback: error`
-  exists.
+  exists. A context overflow is the one exception: it is forwarded so the
+  harness can compact, never answered remotely, whichever policy applies.
 - **The OpenAI-compatible route is text-only**; image content fails with
   `UNSUPPORTED_CONTENT`.
 - **The local route carries no reasoning control.** A re-routed request drops
@@ -148,7 +203,8 @@ feature; each is enforced by the code and pinned by a test or a live scenario.
 - **Installed in the Desktop profile** as a linked bundle at
   `~/.dsh/profiles/desktop` (`dsh-local-router` in `dsh.profile.bundles`); the
   `ollama_*` tools registered live in the running host on install. Routing is
-  inert until `route` has at least one rule.
+  inert until `route` has at least one rule; *selecting* a local model in the
+  picker needs no rule and no mapping.
 - **Routes cannot be reordered across `always`,** and the settings section
   cannot edit `models`/`backends`; those stay in `cordis.patch.yml`.
 - **Peer dependencies resolve from this directory** in a linked development
@@ -164,9 +220,8 @@ feature; each is enforced by the code and pinned by a test or a live scenario.
 
 ## Verified
 
-Against the real local server (`ollama 0.40.21`, `qwen2.5:3b`, 32 768 ctx) using
-the **shipped** `lib/index.js` and the route config read from the profile
-patch:
+Against the real local server (`ollama 0.40.22`, `qwen2.5:3b`, 32 768 ctx;
+`qwen4-35b-a3b-cloudroom` 55.5B, 64k tag) using the **shipped** `lib/index.js`:
 
 | Request | Result |
 |---|---|
@@ -177,17 +232,24 @@ patch:
 | `scope: user` vs `conversation` | earlier turn ignored, then matched |
 | `onFailure: error` vs `cloud`, dead local port | threw `HTTP_502` with no cloud call, then fell back |
 | cancelled request | forwarded, no cloud call |
+| over-large compaction for a 1k local window | kept on the session route, no local call |
 | `openai:<name>` backend over SSE | answered `OPENAI_OK` |
+| discovery with no `models` config | all three installed ids advertised |
+| real window of `qwen4-…:4bit` / `:64k` / `qwen2.5:3b` | 32768 / 65536 / 32768 |
+| advertised (+ compaction allowance) | 98304 / 131072 / 98304 |
+| chat wire after `resolveModel` | `num_ctx` equals the real window, `truncate: false` |
+| prompt beyond a 512-token window | Ollama 400 mapped to `CONTEXT_WINDOW_EXCEEDED` |
 
-`node scripts/verify-live-routing.mjs` runs all thirteen scenarios against a
-running Ollama and exits non-zero when any expectation fails.
+`node scripts/verify-live-routing.mjs` runs all thirteen routing scenarios
+against a running Ollama and exits non-zero when any expectation fails.
+`node scripts/verify-live-context.mjs` runs the ten zero-config scenarios above.
 
 ## Development
 
 ```sh
 pnpm install
 pnpm run typecheck   # src + test against pinned harness types
-pnpm test            # 186 tests, including a real Loader composition mount
+pnpm test            # 211 tests, including a real Loader composition mount
 pnpm run build       # lib/index.js + lib/types
 ```
 

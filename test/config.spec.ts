@@ -13,11 +13,16 @@ describe('Config schema', () => {
   it('applies every default on an empty input', () => {
     const resolved = Config({})
     expect(resolved.baseURL).toBe('http://127.0.0.1:11434')
-    expect(resolved.requestTimeoutMs).toBe(30_000)
+    expect(resolved.requestTimeoutMs).toBe(300_000)
     expect(resolved.compactionTimeoutMs).toBe(1_800_000)
     expect(resolved.maxConcurrentRequests).toBe(2)
     expect(resolved.queueTimeoutMs).toBe(30_000)
     expect(resolved.graceMs).toBe(15_000)
+    expect(resolved.autoDiscover).toBe(true)
+    expect(resolved.autoContextWindow).toBe(65_536)
+    expect(resolved.numCtx).toBe(true)
+    expect(resolved.truncate).toBe(false)
+    expect(resolved.compactionHeadroom).toBe(65_536)
     expect(resolved.defaultContextWindow).toBe(8192)
     expect(resolved.maxTokens).toBe(4096)
     expect(resolved.temperature).toBeUndefined()
@@ -117,7 +122,7 @@ describe('resolveConfig', () => {
       providerId: 'openai:lmstudio',
       baseURL: 'http://127.0.0.1:1234/v1',
       apiKey: '',
-      requestTimeoutMs: 30_000,
+      requestTimeoutMs: 300_000,
       compactionTimeoutMs: 1_800_000,
       maxConcurrentRequests: 2,
       queueTimeoutMs: 30_000,

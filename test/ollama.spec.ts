@@ -58,6 +58,24 @@ describe('management operations', () => {
     expect(version).toBe('0.9.0')
   })
 
+  it('treats an empty DELETE body as success', async () => {
+    // Ollama answers /api/delete with 200 and no body; parsing that as JSON
+    // threw "Unexpected end of JSON input" after the model was already gone.
+    const empty = fetchMock(() => new Response(null, { status: 200 }))
+    await expect(removeModel(BASE, 'llama3.2', empty.fetch)).resolves.toBeUndefined()
+
+    const noContent = fetchMock(() => new Response(null, { status: 204 }))
+    await expect(removeModel(BASE, 'llama3.2', noContent.fetch)).resolves.toBeUndefined()
+  })
+
+  it('fails loud when DELETE is rejected, even with an empty body', async () => {
+    const rejected = fetchMock(() => new Response(JSON.stringify({ error: "model 'x' not found" }), { status: 404 }))
+    await expect(removeModel(BASE, 'x', rejected.fetch)).rejects.toMatchObject({ code: 'HTTP_404', failure: { status: 404 } })
+
+    const emptyRejected = fetchMock(() => new Response(null, { status: 500 }))
+    await expect(removeModel(BASE, 'x', emptyRejected.fetch)).rejects.toMatchObject({ code: 'SERVER' })
+  })
+
   it('consumes the pull NDJSON stream to the final status', async () => {
     const { fetch } = fetchMock(() => new Response('{"status":"pulling"}\n{"status":"success"}\n', { status: 200 }))
     const result = await pullModel(BASE, 'llama3.2', fetch)

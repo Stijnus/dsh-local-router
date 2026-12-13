@@ -22,7 +22,12 @@ interface Captured {
   body: unknown
 }
 
-function harness(options: { principal?: string; rejection?: number; editor?: unknown } = {}) {
+function harness(options: {
+  principal?: string
+  rejection?: number
+  editor?: unknown
+  catalog?: () => Promise<readonly { name: string }[]>
+} = {}) {
   const routes = new Map<string, (request: unknown, response: unknown) => void>()
   const saves: Array<Record<string, unknown>> = []
   const editor = options.editor ?? {
@@ -49,6 +54,7 @@ function harness(options: { principal?: string; rejection?: number; editor?: unk
     resolved: () => resolved,
     raw: () => rawConfig,
     stats: () => ({ routed: 2, fallbacks: 0, failures: 0 }),
+    ...options.catalog === undefined ? {} : { catalog: options.catalog },
     owner: { entry: { route: rawConfig.route }, editor: () => editor as never },
   }
   const ctx = {
@@ -108,6 +114,29 @@ describe('registerWebRoutes', () => {
     const captured = await call(harnessed, STATE_PATH, request('GET'))
     expect(captured.status).toBe(200)
     expect(captured.body).toMatchObject({ fallback: 'cloud', stats: { routed: 2 } })
+  })
+
+  it('adds downloaded model ids to the suggestions', async () => {
+    const harnessed = harness({
+      catalog: async () => [{ name: 'qwen2.5:3b' }, { name: 'gpt-oss:20b' }],
+    })
+    const captured = await call(harnessed, STATE_PATH, request('GET'))
+    expect(captured.status).toBe(200)
+    expect(captured.body).toMatchObject({
+      models: [
+        { name: 'local-small', model: 'qwen2.5:3b' },
+        { name: 'gpt-oss:20b', model: 'gpt-oss:20b' },
+      ],
+    })
+  })
+
+  it('serves the alias list when model discovery fails', async () => {
+    const harnessed = harness({
+      catalog: async () => { throw new Error('ollama down') },
+    })
+    const captured = await call(harnessed, STATE_PATH, request('GET'))
+    expect(captured.status).toBe(200)
+    expect(captured.body).toMatchObject({ models: [{ name: 'local-small', model: 'qwen2.5:3b' }] })
   })
 
   it('rejects a non-owner and an unauthenticated caller', async () => {

@@ -51,6 +51,11 @@ export interface RouterState {
   version: string
   baseURL: string
   fallback: FallbackPolicy
+  /**
+   * Harness-visible model names the editor offers. Configured aliases come
+   * first; downloaded Ollama ids the aliases do not already cover follow, so
+   * the field suggests the library and not only `models:`.
+   */
   models: Array<{ name: string; model: string }>
   backends: Array<{ name: string; providerId: string }>
   route: EditableRule[]
@@ -71,6 +76,13 @@ export interface WebDeps {
   /** Counters, read on every `GET /state`. */
   readonly stats: () => PersistedStats
   /**
+   * Downloaded Ollama model ids, read on each `GET /state` so the editor can
+   * suggest the installed library and not only the configured aliases. A
+   * rejection degrades the read: the state keeps its aliases and the user can
+   * still type an id.
+   */
+  readonly catalog?: () => Promise<readonly { name: string }[]>
+  /**
    * The profile row this plugin was mounted from, and the editor that owns it.
    * Optional services arrive in a child context whose `fiber.entry` is not the
    * profile row, so the mount passes them through explicitly.
@@ -86,16 +98,57 @@ export type SavePlan =
   | { readonly ok: true; readonly patch: { route?: RouteRule[]; fallback?: FallbackPolicy } }
   | { readonly ok: false; readonly status: number; readonly reason: string }
 
-/** Serialize the running mount for the settings section. */
-export function buildState(deps: WebDeps): RouterState {
+/**
+ * Merge the configured aliases with the downloaded library.
+ *
+ * The editor field is a harness-visible model name: an alias when the user
+ * declared one, otherwise the Ollama id itself (the adapter resolves an
+ * unmapped name by identity). A downloaded id that is already an alias target
+ * or already an alias name would be a duplicate, so it is skipped.
+ *
+ * @param resolved - the running mount's effective config.
+ * @param discovered - downloaded Ollama ids, possibly empty.
+ * @returns alias entries first, then uncovered downloaded ids.
+ */
+function mergeModels(
+  resolved: ResolvedConfig,
+  discovered: readonly { name: string }[],
+): Array<{ name: string; model: string }> {
+  const models = resolved.models.map(entry => ({ name: entry.name, model: entry.model }))
+  const names = new Set(models.map(entry => entry.name))
+  const ids = new Set(models.map(entry => entry.model))
+  for (const model of discovered) {
+    if (model.name.length === 0 || names.has(model.name) || ids.has(model.name)) continue
+    names.add(model.name)
+    ids.add(model.name)
+    models.push({ name: model.name, model: model.name })
+  }
+  return models
+}
+
+/**
+ * Serialize the running mount for the settings section.
+ *
+ * The Ollama library read is best effort: a down server never fails the
+ * settings read, it only leaves the alias list as the suggestion set.
+ */
+export async function buildState(deps: WebDeps): Promise<RouterState> {
   const resolved = deps.resolved()
   const raw = deps.raw()
   const route = Array.isArray(raw.route) ? raw.route : []
+  let discovered: readonly { name: string }[] = []
+  if (deps.catalog !== undefined) {
+    try {
+      discovered = await deps.catalog()
+    } catch {
+      discovered = []
+    }
+  }
   return {
     version: VERSION,
     baseURL: resolved.baseURL,
     fallback: resolved.fallback,
-    models: resolved.models.map(model => ({ name: model.name, model: model.model })),
+    models: mergeModels(resolved, discovered),
     backends: resolved.backends.map(backend => ({ name: backend.name, providerId: backend.providerId })),
     // The raw rules are what the user wrote; defaults stay implicit so a save
     // does not fill the patch with resolved values.
@@ -309,7 +362,10 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
         respond(response, 405, { reason: 'method-not-allowed' })
         return
       }
-      respond(response, 200, buildState(deps))
+      void buildState(deps).then(
+        state => respond(response, 200, state),
+        () => respond(response, 500, { reason: 'state-unavailable' }),
+      )
     },
   }))
 
@@ -341,7 +397,10 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
         }
         try {
           await editor.edit(entry, current => ({ ...current, ...plan.patch }))
-          respond(response, 200, { saved: true, state: buildState(deps) })
+          // The save succeeded; a failed state read degrades to no embedded
+          // state and the client reloads it from `GET /state`.
+          const state = await buildState(deps).catch(() => undefined)
+          respond(response, 200, { saved: true, ...state === undefined ? {} : { state } })
         } catch (error) {
           const reason = error instanceof Error ? error.message : 'save-rejected'
           respond(response, 409, { reason })

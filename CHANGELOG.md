@@ -1,6 +1,89 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 — 2026-12-13
+
+### Added
+
+- **Zero-config local models.** The adapter now advertises every installed
+  Ollama model that no `models` entry claims (`autoDiscover`, default on), and
+  resolves each model's real window from `/api/show`: an explicit mapping wins,
+  then a tag-pinned `num_ctx`, then the architecture maximum capped at
+  `autoContextWindow` (default 65536), then `defaultContextWindow`. A freshly
+  installed plugin therefore offers the whole local library in the model picker
+  with correct context accounting; no per-model mapping is required.
+- **`num_ctx` on the wire.** Each request pins `options.num_ctx` to the window
+  the harness was told about, so Ollama allocates the same size the harness's
+  compaction math assumes. Previously the harness could believe 65536 while the
+  server served 32768 (or vice versa).
+- **Compaction allowance.** `compaction-basic` reserves 65536 headroom tokens
+  by default and the agent preset builds its own row, so a local window at or
+  below that had no pressure budget: proactive compaction never ran, a model
+  switch failed with `MODEL_SWITCH_COMPACTION_FAILED`, and the session
+  overflowed at the window. The adapter now advertises
+  `real window + compactionHeadroom` (default 65536) while `num_ctx` keeps the
+  real window, so compaction fires just below the real limit. Set the knob to
+  the preset's `headroomTokens`, or `0` for exact reporting.
+- **Capacity-aware compaction routing.** A `purpose: compaction` rule used to
+  send the replayed history to the named model even when it could not fit (a
+  32k local model summarizing a large cloud session), which overflowed and lost
+  the compaction. The router now estimates the prompt and keeps the summary on
+  the session's own route when it cannot fit the target's real window.
+- **Context-overflow recovery.** The adapter sends `truncate: false` by default
+  and maps Ollama's "request exceeds the available context size" 400 to
+  `CONTEXT_WINDOW_EXCEEDED`; the routing layer forwards that failure instead of
+  falling back to the cloud, so the harness's compaction engine compacts and
+  retries locally. Ollama's silent drop-the-oldest-messages behaviour (which
+  quietly loses the system prompt and the first turns) is opt-in through
+  `truncate: true`.
+- The default `requestTimeoutMs` is now 300 s. The 30 s default killed the
+  first turn of any model whose cold load and prefill exceed it; the idle
+  watchdog already resets on every generated chunk.
+- `OllamaAdapter` is re-exported from the package entry point for hosts and
+  tests that need the concrete route.
+- The settings section's model field suggests the ids installed in Ollama as
+  well as the configured aliases, and an aliased model shows the id it resolves
+  to (`local-small → qwen2.5:3b`). Discovery reads `/api/tags` with a 2 s
+  deadline; a failed read keeps the alias list, so a down server degrades the
+  suggestion set without failing the panel.
+
+### Fixed
+
+- `ollama_remove` reported a failure for a removal that had already succeeded:
+  Ollama answers `/api/delete` with a 2xx and an empty body, and the client
+  decoded it as JSON, throwing `Unexpected end of JSON input`. The DELETE path
+  (`deleteVoid`) now treats any 2xx as success and still fails loud on non-2xx.
+- The settings section's primary button rendered its label invisibly: the
+  stylesheet used tokens the theme does not define (`--dsw-alias-label-on-brand`,
+  `--dsw-alias-fill-l3`). The button now uses the theme's inverted label on the
+  brand fill, and inputs/selects use the host's input surface
+  (`--dsw-alias-bg-layer-1`).
+
+### Notes
+
+- A purpose can use its own local model. The Desktop profile adds a
+  `local-title` mapping (`gpt-oss:20b`) for `purpose: session-title` and keeps
+  `local-small` (`qwen2.5:3b`) for `purpose: compaction`. The title mapping
+  needs `think: false`: with thinking on, gpt-oss:20b spends the title
+  provider's 64-token output budget on reasoning and returns empty content,
+  which the provider discards in favour of its stub title. The profile also
+  raises that provider's `timeoutMs` from 60 s to 120 s, because a cold 20B
+  load measured about 50 s here. This is profile configuration, not a plugin
+  default; a rule should name the alias, not the Ollama id, so it inherits the
+  mapping's `contextWindow`, `maxTokens`, and `think`.
+- A mapping is now an override, not a requirement: use one for a short alias or
+  to pin a window/`maxTokens`/temperature, not to make a model selectable.
+- The harness's `compaction-basic` default reserves 65536 headroom tokens. A
+  local window at or below that leaves no pressure budget, so *proactive*
+  compaction cannot run for a local model of that size
+  (`MODEL_SWITCH_COMPACTION_FAILED` on a switch, a warning on a step). The
+  default agent preset builds its own `compaction-basic` row, so a profile-level
+  `- id: compaction-basic` override does not reach it. Overflow recovery does
+  reach it: the first request that does not fit compacts and retries. Profiles
+  that want smooth proactive compaction must configure compaction inside the
+  preset (or use a local window comfortably above 65536 + the output reserve).
+- `autoContextWindow` caps an auto-discovered window but never overrides a tag's
+  pinned `num_ctx`: a custom `PARAMETER num_ctx` tag is the operator's explicit
+  choice.
 
 ## 0.1.1 — 2026-12-11
 

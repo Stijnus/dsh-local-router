@@ -111,6 +111,46 @@ export interface Config {
   queueTimeoutMs?: number
   /** Subprocess terminate grace in milliseconds (health-check CLI). */
   graceMs?: number
+  /**
+   * Advertise every installed Ollama model whose id no `models` entry claims,
+   * so a downloaded model is selectable without a mapping. Defaults to true.
+   */
+  autoDiscover?: boolean
+  /**
+   * Upper bound on the real context window auto-discovered models are given
+   * (default 65536). A model whose architecture maximum is larger is allocated
+   * at this size, so a 1M-token model does not turn every request into a giant
+   * KV cache. Explicit `models[].contextWindow` values and a tag's pinned
+   * `num_ctx` still win. The harness additionally sees
+   * {@link compactionHeadroom}.
+   */
+  autoContextWindow?: number
+  /**
+   * Send `options.num_ctx` on each request with the real window (default
+   * true). Without it Ollama keeps the model tag's own default, which can be
+   * larger or smaller than the advertised window and makes the harness's
+   * compaction math wrong.
+   */
+  numCtx?: boolean
+  /**
+   * Whether Ollama may silently truncate a conversation that does not fit the
+   * window (Ollama's `truncate` request field). Defaults to `false`: a
+   * truncated prompt silently loses the system prompt and the oldest turns,
+   * while a 400 lets the harness's compaction engine compact and retry. Set
+   * `true` to restore Ollama's drop-the-oldest behaviour.
+   */
+  truncate?: boolean
+  /**
+   * Tokens of compaction headroom the harness reserves. `compaction-basic`
+   * defaults to 65536, and a local window at or below that can never build a
+   * pressure budget: proactive compaction silently does nothing and a full
+   * window overflows before the summarizer can act. The adapter therefore
+   * advertises `contextWindow + compactionHeadroom` to the harness while
+   * `num_ctx` keeps the real window, so compaction triggers just below the
+   * real limit. Set this to the mounted preset's `headroomTokens`, or `0` to
+   * report the exact window (no allowance).
+   */
+  compactionHeadroom?: number
   /** Context capacity used when a model has no exact value. */
   defaultContextWindow?: number
   /** Per-request output cap used when a model has no exact value. */
@@ -183,6 +223,11 @@ export interface ResolvedConfig {
   readonly maxConcurrentRequests: number
   readonly queueTimeoutMs: number
   readonly graceMs: number
+  readonly autoDiscover: boolean
+  readonly autoContextWindow: number
+  readonly numCtx: boolean
+  readonly truncate: boolean
+  readonly compactionHeadroom: number
   readonly defaultContextWindow: number
   readonly maxTokens: number
   readonly temperature?: number
@@ -201,11 +246,18 @@ const ROUTE_PURPOSES = ['compaction', 'session-title'] as const
 /** Schemastery schema mirroring {@link Config}; the loader validates with it. */
 export const Config = z.object({
   baseURL: z.string().default('http://127.0.0.1:11434'),
-  requestTimeoutMs: z.number().default(30_000),
+  // A cold local model can spend minutes loading and prefilling before its
+  // first token; the old 30 s default killed the first turn of any large model.
+  requestTimeoutMs: z.number().default(300_000),
   compactionTimeoutMs: z.number().default(1_800_000),
   maxConcurrentRequests: z.number().default(2),
   queueTimeoutMs: z.number().default(30_000),
   graceMs: z.number().default(15_000),
+  autoDiscover: z.boolean().default(true),
+  autoContextWindow: z.number().default(65_536),
+  numCtx: z.boolean().default(true),
+  truncate: z.boolean().default(false),
+  compactionHeadroom: z.number().default(65_536),
   defaultContextWindow: z.number().default(8192),
   maxTokens: z.number().default(4096),
   temperature: z.number(),
@@ -314,7 +366,7 @@ function resolveKeywords(label: string, values: readonly string[] | undefined): 
 export function resolveConfig(config: Config = {}): ResolvedConfig {
   const baseURL = normalizeBaseUrl('baseURL', config.baseURL ?? 'http://127.0.0.1:11434')
 
-  const requestTimeoutMs = config.requestTimeoutMs ?? 30_000
+  const requestTimeoutMs = config.requestTimeoutMs ?? 300_000
   assertPositiveInt('requestTimeoutMs', requestTimeoutMs)
 
   const compactionTimeoutMs = config.compactionTimeoutMs ?? 1_800_000
@@ -328,6 +380,21 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
 
   const graceMs = config.graceMs ?? 15_000
   assertPositiveInt('graceMs', graceMs)
+
+  const autoDiscover = config.autoDiscover ?? true
+  if (typeof autoDiscover !== 'boolean') throw new TypeError('autoDiscover must be a boolean')
+
+  const autoContextWindow = config.autoContextWindow ?? 65_536
+  assertPositiveInt('autoContextWindow', autoContextWindow)
+
+  const numCtx = config.numCtx ?? true
+  if (typeof numCtx !== 'boolean') throw new TypeError('numCtx must be a boolean')
+
+  const truncate = config.truncate ?? false
+  if (typeof truncate !== 'boolean') throw new TypeError('truncate must be a boolean')
+
+  const compactionHeadroom = config.compactionHeadroom ?? 65_536
+  assertNonNegativeInt('compactionHeadroom', compactionHeadroom)
 
   const defaultContextWindow = config.defaultContextWindow ?? 8192
   assertPositiveInt('defaultContextWindow', defaultContextWindow)
@@ -454,6 +521,11 @@ export function resolveConfig(config: Config = {}): ResolvedConfig {
     maxConcurrentRequests,
     queueTimeoutMs,
     graceMs,
+    autoDiscover,
+    autoContextWindow,
+    numCtx,
+    truncate,
+    compactionHeadroom,
     defaultContextWindow,
     maxTokens,
     ...temperature === undefined ? {} : { temperature },

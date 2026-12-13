@@ -102,6 +102,57 @@ describe('apply', () => {
     expect(body.model).toBe('local')
   })
 
+  it('keeps a compaction summary that cannot fit the routed local model on its own route', async () => {
+    const ctx = await mountServices()
+    const plugin = await loadPlugin()
+    const { calls } = installFetch()
+    await ctx.plugin(plugin as never, {
+      compactionHeadroom: 0,
+      models: [{ name: 'small', model: 'llama3.2', contextWindow: 1000 }],
+      route: [{ model: 'small', purpose: 'compaction' }],
+    } as never)
+
+    // ~1000 estimated tokens plus the summary reserve do not fit a 1000-token
+    // local window; the replayed cloud history must not be routed there.
+    const chunks: StreamChunk[] = []
+    for await (const chunk of ctx.llm.stream({
+      provider: 'deepseek',
+      model: 'deepseek-v4',
+      purpose: 'compaction',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'x'.repeat(4000) }], source: { kind: 'user' } })],
+    } as never)) chunks.push(chunk)
+
+    expect(calls.some(call => call.url.endsWith('/api/chat'))).toBe(false)
+    // No cloud adapter is mounted, so the original route's NO_ADAPTER failure
+    // proves the request stayed on the session's route.
+    const finish = chunks.find(chunk => chunk.type === 'finish')
+    expect(finish?.type === 'finish' && finish.reason.kind === 'error').toBe(true)
+  })
+
+  it('routes a compaction summary that fits the local model', async () => {
+    const ctx = await mountServices()
+    const plugin = await loadPlugin()
+    const { calls } = installFetch()
+    await ctx.plugin(plugin as never, {
+      compactionHeadroom: 0,
+      models: [{ name: 'small', model: 'llama3.2', contextWindow: 200_000 }],
+      route: [{ model: 'small', purpose: 'compaction' }],
+    } as never)
+
+    const chunks: StreamChunk[] = []
+    for await (const chunk of ctx.llm.stream({
+      provider: 'deepseek',
+      model: 'deepseek-v4',
+      purpose: 'compaction',
+      messages: [createUserMessage({ content: [{ type: 'text', text: 'short history' }], source: { kind: 'user' } })],
+    } as never)) chunks.push(chunk)
+
+    const chatCall = calls.find(call => call.url.endsWith('/api/chat'))
+    expect(chatCall).toBeDefined()
+    expect(JSON.parse(String(chatCall?.init?.body))).toMatchObject({ model: 'llama3.2' })
+    expect(chunks.some(chunk => chunk.type === 'text-delta')).toBe(true)
+  })
+
   it('falls back to the cloud when the local route fails before content', async () => {
     const ctx = await mountServices()
     const plugin = await loadPlugin()

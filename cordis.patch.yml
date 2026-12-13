@@ -14,8 +14,10 @@
       config:
         # Ollama HTTP API base URL; /api/* paths are appended by the plugin.
         baseURL: http://127.0.0.1:11434
-        # Per-request HTTP timeout in milliseconds.
-        requestTimeoutMs: 30000
+        # Per-request idle timeout in milliseconds. A cold local model can
+        # spend minutes loading and prefilling before its first token; the old
+        # 30 s default killed the first turn of any large model.
+        requestTimeoutMs: 300000
         # Idle timeout (ms) for purpose=compaction requests. Kept independent
         # from requestTimeoutMs: local compaction of a large context can run
         # for minutes and must not inherit the 30 s chat deadline.
@@ -29,6 +31,27 @@
         queueTimeoutMs: 30000
         # Subprocess terminate grace (ms) for the health-check CLI probe.
         graceMs: 15000
+        # Advertise every installed Ollama model a `models` entry does not
+        # claim, so a downloaded model is selectable with no mapping.
+        autoDiscover: true
+        # Largest window an auto-discovered model is advertised (and allocated)
+        # with. The architecture maximum still wins when it is smaller; a tag's
+        # pinned num_ctx wins over both.
+        autoContextWindow: 65536
+        # Send options.num_ctx with the advertised window, so the server
+        # allocates what the harness's compaction math assumes.
+        numCtx: true
+        # Never let Ollama silently drop the oldest messages (its truncate
+        # default). A request that does not fit instead fails with
+        # CONTEXT_WINDOW_EXCEEDED, which the harness's compaction engine can
+        # recover from. Set true to restore Ollama's silent truncation.
+        truncate: false
+        # Tokens of headroom compaction-basic reserves (its default). A local
+        # window at or below this can never build a pressure budget, so the
+        # adapter advertises `contextWindow + compactionHeadroom` while num_ctx
+        # keeps the real window: compaction then triggers just below the real
+        # limit. Set this to the preset's headroomTokens, or 0 for no allowance.
+        compactionHeadroom: 65536
         # Combined context capacity used when a model has no exact value.
         defaultContextWindow: 8192
         # Per-request output cap used when a model has no exact value.
@@ -50,8 +73,9 @@
         #   error — fail the request, so local-only data never reaches a
         #           remote provider. A per-rule `onFailure` overrides this.
         fallback: cloud
-        # Harness-visible -> Ollama model mappings. Each entry maps a name you
-        # select in the harness to an Ollama model id (defaults to the name).
+        # Harness-visible -> Ollama model mappings. Optional: installed models
+        # are discovered automatically (autoDiscover). Use a mapping to give a
+        # model a short alias or to pin a context window / output cap.
         models: []
         # models:
         #   - name: local

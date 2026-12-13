@@ -35,19 +35,42 @@ describe('OllamaAdapter metadata', () => {
   })
 
   it('resolves an unmapped model to its identity with defaults', async () => {
-    const info = await adapter.resolveModel('ollama', 'llama3.2')
+    const unreachable: FetchLike = async () => { throw new Error('down') }
+    const offline = new OllamaAdapter({ config: () => resolveConfig(), fetchImpl: unreachable })
+    const info = await offline.resolveModel('ollama', 'llama3.2')
     expect(info).toMatchObject({ provider: 'ollama', id: 'llama3.2', name: 'llama3.2', inputModalities: ['text'] })
-    expect(info.context).toEqual({ contextWindow: 8192 })
+    // The real window is defaultContextWindow; the harness also sees the
+    // compaction allowance so a local window can build a pressure budget.
+    expect(info.context).toEqual({ contextWindow: 8192 + 65_536 })
     expect(info.defaultMaxTokens).toBe(4096)
+  })
+
+  it('reports the exact window when the compaction allowance is disabled', async () => {
+    const unreachable: FetchLike = async () => { throw new Error('down') }
+    const exact = new OllamaAdapter({
+      config: () => resolveConfig({ compactionHeadroom: 0 }),
+      fetchImpl: unreachable,
+    })
+    expect((await exact.resolveModel('ollama', 'llama3.2')).context).toEqual({ contextWindow: 8192 })
   })
 
   it('resolves a mapped model to its configured context and max tokens', async () => {
     const mapped = new OllamaAdapter({
-      config: () => resolveConfig({ models: [{ name: 'local', model: 'llama3.2', contextWindow: 4096, maxTokens: 256 }] }),
+      config: () => resolveConfig({
+        compactionHeadroom: 0,
+        models: [{ name: 'local', model: 'llama3.2', contextWindow: 4096, maxTokens: 256 }],
+      }),
     })
     const info = await mapped.resolveModel('ollama', 'local')
     expect(info.context).toEqual({ contextWindow: 4096 })
     expect(info.defaultMaxTokens).toBe(256)
+  })
+
+  it('adds the compaction allowance on top of an explicit window', async () => {
+    const mapped = new OllamaAdapter({
+      config: () => resolveConfig({ models: [{ name: 'local', model: 'llama3.2', contextWindow: 4096 }] }),
+    })
+    expect((await mapped.resolveModel('ollama', 'local')).context).toEqual({ contextWindow: 4096 + 65_536 })
   })
 
   it('declares image support when the model reports vision capabilities', async () => {

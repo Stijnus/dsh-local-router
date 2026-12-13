@@ -31,7 +31,7 @@ import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Config, resolveConfig } from './config.ts'
 import { OllamaAdapter, OLLAMA_PROVIDER } from './adapter.ts'
 import { OpenAICompatibleAdapter } from './openai-adapter.ts'
-import { decideRoute, routeLocal } from './route.ts'
+import { decideRoute, estimatedRequestTokens, routeLocal } from './route.ts'
 import type { RouteEvent } from './route.ts'
 import { checkHealth } from './health.ts'
 import { contextLengthOf, listModels, listRunning, pullModel, removeModel, showModel } from './ollama.ts'
@@ -43,8 +43,24 @@ import type { ConfigEditorLike } from './web.ts'
 export const name = 'local-router'
 export const inject = ['llm', 'tools', 'subprocess', 'commands']
 
+/**
+ * Deadline for the settings section's model discovery read. The panel reads
+ * `/state` on mount and on window focus, so a down or hung Ollama must degrade
+ * to the alias list quickly instead of stalling the read.
+ */
+const CATALOG_TIMEOUT_MS = 2_000
+
+/**
+ * Output tokens a compaction summary reserves when deciding whether its
+ * replayed history can fit a routed local model. A summary is a few paragraphs,
+ * so 4096 is generous; the point is to keep a purpose rule from summarizing a
+ * 200k-token cloud session on a 32k local model.
+ */
+const COMPACTION_OUTPUT_TOKENS = 4_096
+
 export { Config, resolveConfig, openaiProviderId, OPENAI_PROVIDER_PREFIX, DEFAULT_PROVIDER } from './config.ts'
 export type { Config as LocalAiConfig, ModelMapping, OpenAICompatibleBackend, ResolvedConfig, ResolvedModelMapping, ResolvedOpenAIBackend, ResolvedRouteRule, RouteRule } from './config.ts'
+export { OllamaAdapter, OLLAMA_PROVIDER } from './adapter.ts'
 export { OpenAICompatibleAdapter } from './openai-adapter.ts'
 export { VERSION } from './version.ts'
 export { REDACTED, redactSecrets, sanitizeEndpoint, sanitizePath, sanitizeText, truncate } from './sanitize.ts'
@@ -194,7 +210,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       stats.record('failed', reason)
       logger.warn(`${event.provider}/${event.model} failed before content (${reason}); onFailure=error, request failed closed`)
     }
-    return routeLocal(
+    const route = (): AsyncIterable<StreamChunk> => routeLocal(
       // The loop's default `purpose` parameter narrows to `never` without a
       // producer package in this program; the two shapes are mutually
       // assignable at the service boundary.
@@ -205,6 +221,25 @@ export function apply(ctx: Context, config: Config = {}): void {
       decision.onFailure,
       { onEvent },
     )
+    if (decision.purpose === undefined) return route()
+
+    // An auxiliary summary replays the history it is about to compact. A
+    // purpose rule can name a model smaller than that history; routing it
+    // there would overflow and lose the compaction. Keep it on the session's
+    // own route instead, where the window is at least the history's.
+    return (async function* guardedRoute(): AsyncIterable<StreamChunk> {
+      if (decision.purpose === 'compaction') {
+        const estimated = estimatedRequestTokens(options)
+        const window = await adapter.realWindowOf(decision.model).catch(() => undefined)
+        if (window !== undefined && estimated + COMPACTION_OUTPUT_TOKENS > window) {
+          logger.info(`compaction of ~${estimated} estimated tokens does not fit `
+            + `${decision.provider}/${decision.model} (${window}-token window); using the session's own route`)
+          yield* next()
+          return
+        }
+      }
+      yield* route()
+    })()
   })
 
   ctx.tools.register(defineTool({
@@ -367,6 +402,10 @@ export function apply(ctx: Context, config: Config = {}): void {
       resolved: () => resolved,
       raw: () => config,
       stats: () => stats.snapshot(),
+      // The editor's model field suggests the installed library as well as the
+      // configured aliases, so a downloaded model is never invisible.
+      catalog: async () => (await listModels(resolved.baseURL, fetchImpl, AbortSignal.timeout(CATALOG_TIMEOUT_MS)))
+        .map(model => ({ name: model.name })),
       owner: {
         entry: ownerEntry,
         editor: () => ctx.get('configEditor') as ConfigEditorLike | undefined,
@@ -375,6 +414,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   })
 
   logger.info(`ollama adapter registered at ${resolved.baseURL} (${resolved.models.length} mapping(s), `
+    + `autoDiscover=${resolved.autoDiscover ? `on, cap ${resolved.autoContextWindow}` : 'off'}, `
     + `${resolved.route.length} route rule(s), fallback=${resolved.fallback}); `
     + `${resolved.backends.length} OpenAI-compatible backend(s): ${resolved.backends.map(backend => backend.providerId).join(', ') || 'none'}`)
 }

@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-router",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local-first provider routing for DeepSeek Harness (hardened fork of dsh-local-ai): explicit keyword scopes, per-rule cloud/fail fallback, mount-time target validation, and fallback telemetry.",
   "author": "Stijnus",
   "private": false,
