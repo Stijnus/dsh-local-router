@@ -27,8 +27,9 @@ function harness(options: {
   rejection?: number
   editor?: unknown
   catalog?: () => Promise<readonly { name: string }[]>
+  admit?: () => unknown
 } = {}) {
-  const routes = new Map<string, (request: unknown, response: unknown) => void>()
+  const routes = new Map<string, (request: unknown, response: unknown, peer?: unknown) => void>()
   const saves: Array<Record<string, unknown>> = []
   const editor = options.editor ?? {
     edit: async (entry: unknown, change: (current: Record<string, unknown>) => Record<string, unknown>) => {
@@ -37,15 +38,15 @@ function harness(options: {
   }
   const services: Record<string, unknown> = {
     webServer: {
-      register: (route: { path: string; handler: (request: unknown, response: unknown) => void }) => {
+      register: (route: { path: string; handler: (request: unknown, response: unknown, peer?: unknown) => void }) => {
         routes.set(route.path, route.handler)
         return () => routes.delete(route.path)
       },
     },
     connection: {
-      admit: () => options.rejection === undefined
+      admit: options.admit ?? (() => options.rejection === undefined
         ? { peer: { principal: { kind: options.principal ?? 'owner' } } }
-        : { rejection: options.rejection },
+        : { rejection: options.rejection }),
     },
     configEditor: editor,
   }
@@ -93,17 +94,39 @@ function response(): { captured: Captured } & Record<string, unknown> {
   }
 }
 
-async function call(harnessed: ReturnType<typeof harness>, path: string, req: EventEmitter) {
+async function call(
+  harnessed: ReturnType<typeof harness>,
+  path: string,
+  req: EventEmitter,
+  peer?: { principal: { kind: string } },
+) {
   const route = harnessed.routes.get(path)
   if (route === undefined) throw new Error(`no route registered for ${path}`)
   const res = response()
-  route(req, res)
+  route(req, res, peer)
   // Let the async body read settle.
   await new Promise(resolve => setTimeout(resolve, 10))
   return res.captured
 }
 
 describe('registerWebRoutes', () => {
+  it('serves state to a host-admitted owner peer without a second admit call', async () => {
+    // DSH 0.3 authenticates the route and passes the Peer; calling admit()
+    // again throws there because it resolves connection.authentication
+    // through the caller's scope.
+    const harnessed = harness({ admit: () => { throw new Error('admit must not be called for a host-admitted peer') } })
+    const result = await call(harnessed, STATE_PATH, request('GET'), { principal: { kind: 'owner' } })
+    expect(result.status).toBe(200)
+    expect(result.body).toMatchObject({ fallback: 'cloud' })
+  })
+
+  it('rejects a non-owner host-admitted peer', async () => {
+    const harnessed = harness()
+    const result = await call(harnessed, STATE_PATH, request('GET'), { principal: { kind: 'guest' } })
+    expect(result.status).toBe(403)
+    expect(result.body).toEqual({ reason: 'forbidden' })
+  })
+
   it('registers both exact routes', () => {
     const { routes } = harness()
     expect([...routes.keys()].sort()).toEqual([CONFIG_PATH, STATE_PATH].sort())
@@ -176,7 +199,7 @@ describe('registerWebRoutes', () => {
     const harnessed = harness()
     harnessed.routes.delete(CONFIG_PATH)
     // Re-register without an editor service.
-    const routes = new Map<string, (request: unknown, response: unknown) => void>()
+    const routes = new Map<string, (request: unknown, response: unknown, peer?: unknown) => void>()
     const services: Record<string, unknown> = {
       webServer: { register: (route: { path: string; handler: never }) => { routes.set(route.path, route.handler); return () => {} } },
       connection: { admit: () => ({ peer: { principal: { kind: 'owner' } } }) },

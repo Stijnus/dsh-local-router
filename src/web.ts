@@ -321,6 +321,9 @@ function isJsonRequest(request: IncomingMessage): boolean {
   return type.split(';', 1)[0]?.trim().toLowerCase() === 'application/json'
 }
 
+/** The Peer an authenticated 0.3 web route receives from the host. */
+type AdmittedPeer = { principal?: { kind?: string } }
+
 /** Owner-only admission, mirroring the host's own plugin routes. */
 type Admission = { rejection?: number; peer?: { principal?: { kind?: string } } }
 interface ConnectionLike {
@@ -335,11 +338,51 @@ interface ConnectionLike {
 export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
   const connection = ctx.get('connection') as ConnectionLike | undefined
   const webServer = ctx.get('webServer') as {
-    register: (route: { kind: 'exact'; path: string; handler: (request: IncomingMessage, response: ServerResponse) => void }) => () => void
+    register: (route: {
+      kind: 'exact'
+      path: string
+      auth?: 'required'
+      handler: (request: IncomingMessage, response: ServerResponse, peer?: AdmittedPeer) => void
+    }) => () => void
   } | undefined
   if (connection === undefined || webServer === undefined) return
+  const logger = (ctx as unknown as { logger?: (name: string) => { warn: (message: string) => void } }).logger?.('local-router')
 
-  const admitted = (request: IncomingMessage, response: ServerResponse): boolean => {
+  /**
+   * A route handler failure must not become the web server's bare 400: that
+   * response has no body, so the settings panel can only say "unavailable".
+   * Answer with JSON the client can show and keep the reason in the host log.
+   */
+  const guard = (
+    handler: (request: IncomingMessage, response: ServerResponse, peer?: AdmittedPeer) => void | Promise<void>,
+  ) => (request: IncomingMessage, response: ServerResponse, peer?: AdmittedPeer): void => {
+    const fail = (error: unknown): void => {
+      logger?.warn(`settings route failed: ${error instanceof Error ? error.message : String(error)}`)
+      respond(response, 500, { reason: 'state-unavailable' })
+    }
+    try {
+      const result = handler(request, response, peer)
+      if (result instanceof Promise) result.catch(fail)
+    } catch (error) {
+      fail(error)
+    }
+  }
+
+  /**
+   * Owner-only admission. DSH 0.3 authenticates a route before its handler and
+   * passes the admitted Peer, so no second `admit()` is attempted: that call
+   * resolves `connection.authentication` through the caller's scope and throws
+   * without an `inject` declaration (the web server then answers a bare 400).
+   * Older hosts pass no Peer and keep the direct admission.
+   */
+  const admitted = (request: IncomingMessage, response: ServerResponse, peer?: AdmittedPeer): boolean => {
+    if (peer !== undefined) {
+      if (peer.principal?.kind !== 'owner') {
+        respond(response, 403, { reason: 'forbidden' })
+        return false
+      }
+      return true
+    }
     const admission = connection.admit(request)
     if (admission.rejection !== undefined) {
       respond(response, admission.rejection, { reason: admission.rejection === 401 ? 'unauthorized' : 'forbidden' })
@@ -356,24 +399,29 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: STATE_PATH,
-    handler: (request, response) => {
-      if (!admitted(request, response)) return
+    auth: 'required',
+    handler: guard((request, response, peer) => {
+      if (!admitted(request, response, peer)) return
       if (request.method !== 'GET') {
         respond(response, 405, { reason: 'method-not-allowed' })
         return
       }
       void buildState(deps).then(
         state => respond(response, 200, state),
-        () => respond(response, 500, { reason: 'state-unavailable' }),
+        (error: unknown) => {
+          logger?.warn(`state read failed: ${error instanceof Error ? error.message : String(error)}`)
+          respond(response, 500, { reason: 'state-unavailable' })
+        },
       )
-    },
+    }),
   }))
 
   ctx.effect(() => webServer.register({
     kind: 'exact',
     path: CONFIG_PATH,
-    handler: (request, response) => {
-      if (!admitted(request, response)) return
+    auth: 'required',
+    handler: guard((request, response, peer) => {
+      if (!admitted(request, response, peer)) return
       if (request.method !== 'POST') {
         respond(response, 405, { reason: 'method-not-allowed' })
         return
@@ -406,6 +454,6 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
           respond(response, 409, { reason })
         }
       })()
-    },
+    }),
   }))
 }

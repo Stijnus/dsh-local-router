@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.3 — 2026-12-13
+
+### Fixed
+
+- Settings → Local router showed "Routing settings are unavailable in this
+  profile" on DSH 0.3.0-rc.1. The route handler called `connection.admit()`
+  although the 0.3 web server had already authenticated the route; that second
+  call resolves `connection.authentication` through the caller's scope, throws
+  without an `inject` declaration, and the web server answers the failure with
+  a bodyless 400. The handler now uses the Peer the 0.3 web server passes and
+  falls back to `admit()` on 0.2, and a handler failure is answered as a JSON
+  500 instead of the bare 400.
+
 ## 0.1.2 — 2026-12-13
 
 ### Added

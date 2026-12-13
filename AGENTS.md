@@ -70,6 +70,11 @@ change does not reintroduce the upstream defects.
   (the call stays on the session's route) when the estimated prompt plus a
   summary reserve exceeds the target's real window. Never let a purpose rule
   summarize a larger history than its model can hold.
+- **Use the host-admitted Peer.** On DSH 0.3 a web route is authenticated
+  before its handler and the handler receives the Peer; call
+  `connection.admit()` only when no Peer was passed (0.2). A second admission
+  throws `cannot get property "connection.authentication" without inject`,
+  which the web server reports as a bodyless 400 (the 0.1.2 settings defect).
 - **Capability probes stay out of the generation slot.** `request()` reads the
   cached window; it must not call `/api/show` while holding a gate slot, or a
   saturated provider deadlocks behind its own probe.
@@ -88,7 +93,7 @@ change does not reintroduce the upstream defects.
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 216 tests
+pnpm run check   # typecheck src+test, then 218 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 
