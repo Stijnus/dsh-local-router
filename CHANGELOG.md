@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.4 — 2026-12-29
+
+### Changed
+
+- Support DeepSeek Harness 0.4.0-rc.1: `engines.dsh` now accepts
+  `>=0.4.0-rc.1 <0.5.0-0`, and `VERSION` reports `0.1.4`.
+- Verified the Host plugin on 0.4.0-rc.1; typecheck and all 218 tests pass.
+
 ## 0.1.3 — 2026-12-13
 
 ### Fixed
