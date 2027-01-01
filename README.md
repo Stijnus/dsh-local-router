@@ -44,7 +44,9 @@ Do not mount this bundle together with `dsh-local-ai`: both register the
 - Serves **Settings → Local router**: the counters, the effective config, and an
   editor for the `route` rules and the fallback policy. Saves go through the
   profile's config editor, so `cordis.patch.yml` keeps its comments and its
-  other plugins. The section is absent in profiles without a Web UI.
+  other plugins. The same editor is the **My Plugins → Local router → Settings**
+  tab, and the plugin page's right-hand version rail shows a **Latest release**
+  card backed by npm. Both surfaces are absent in profiles without a Web UI.
 - Persists the counters in this profile's `plugin-data/dsh-local-router/`, so
   they survive a host restart or a hot reload.
 
@@ -174,6 +176,24 @@ list is rejected in the form and nothing is written. The section reads
 `GET /api/dsh-local-router/state` and writes
 `POST /api/dsh-local-router/config`, both owner-only and same-origin.
 
+### My Plugins page and version check
+
+My Plugins → Local router → **Settings** reuses the editor above as the bundle's
+`plugins.bundle.config` tab (keyed by `dsh-local-router`); there is no second
+form and no version card in the main column. The right-hand version rail gets a
+**Latest release** card, mounted as the last child of the native version facts
+through `plugins.bundle.settings`. It shows **Check again**, the check status
+(Up to date, Update available with a release link, Ahead of npm, Not published
+on npm, or unreachable), the last checked time, and the latest npm version.
+
+The card reads `GET /api/dsh-local-router/version`, owner-only and same-origin,
+which compares the version in this plugin's `package.json` with the npm
+`latest` dist-tag (trying `registry.npmjs.org`, then `registry.npmmirror.com`).
+A successful registry read is cached for five minutes; `?refresh=1` (Check
+again) bypasses the cache. Errors are never cached and are reported as a status
+value, not an HTTP error. A linked local copy is never replaced here: the update
+note points at the git checkout and the release page.
+
 ## Limitations
 
 Everything below is a design boundary of this router, not an unimplemented
@@ -249,7 +269,7 @@ against a running Ollama and exits non-zero when any expectation fails.
 ```sh
 pnpm install
 pnpm run typecheck   # src + test against pinned harness types
-pnpm test            # 211 tests, including a real Loader composition mount
+pnpm test            # 237 tests, including a real Loader composition mount
 pnpm run build       # lib/index.js + lib/types
 ```
 

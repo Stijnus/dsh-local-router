@@ -6,8 +6,9 @@
  */
 
 import { EventEmitter } from 'node:events'
-import { describe, expect, it } from 'vitest'
-import { CONFIG_PATH, registerWebRoutes, STATE_PATH } from '../src/web.ts'
+import { readFileSync } from 'node:fs'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CONFIG_PATH, registerWebRoutes, STATE_PATH, VERSION_PATH } from '../src/web.ts'
 import type { WebDeps } from '../src/web.ts'
 import { resolveConfig } from '../src/config.ts'
 import type { Config } from '../src/config.ts'
@@ -16,6 +17,15 @@ const rawConfig: Config = {
   route: [{ model: 'local-small', purpose: 'compaction' }],
   models: [{ name: 'local-small', model: 'qwen2.5:3b' }],
 }
+
+const PACKAGE_JSON = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { name: string; version: string }
+const CURRENT = PACKAGE_JSON.version
+const NEXT = CURRENT.replace(/(\d+)$/, patch => String(Number(patch) + 1))
+const PREVIOUS = CURRENT.replace(/(\d+)$/, patch => String(Math.max(0, Number(patch) - 1)))
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 interface Captured {
   status: number
@@ -68,10 +78,11 @@ function harness(options: {
 }
 
 /** Minimal request: an EventEmitter the handler can read a body from. */
-function request(method: string, body?: unknown, contentType = 'application/json'): EventEmitter & Record<string, unknown> {
+function request(method: string, body?: unknown, contentType = 'application/json', url?: string): EventEmitter & Record<string, unknown> {
   const emitter = new EventEmitter() as EventEmitter & Record<string, unknown>
   emitter.method = method
   emitter.headers = body === undefined ? {} : { 'content-type': contentType }
+  if (url !== undefined) emitter.url = url
   emitter.resume = () => {}
   // Deliver the body on the next tick so the handler's listeners are attached.
   if (body !== undefined) {
@@ -127,9 +138,9 @@ describe('registerWebRoutes', () => {
     expect(result.body).toEqual({ reason: 'forbidden' })
   })
 
-  it('registers both exact routes', () => {
+  it('registers all three exact routes', () => {
     const { routes } = harness()
-    expect([...routes.keys()].sort()).toEqual([CONFIG_PATH, STATE_PATH].sort())
+    expect([...routes.keys()].sort()).toEqual([CONFIG_PATH, STATE_PATH, VERSION_PATH].sort())
   })
 
   it('serves state to the owner', async () => {
@@ -213,5 +224,94 @@ describe('registerWebRoutes', () => {
     const captured = await call({ routes } as never, CONFIG_PATH, request('POST', { fallback: 'error' }))
     expect(captured.status).toBe(409)
     expect(captured.body).toEqual({ reason: 'configuration-cannot-be-saved' })
+  })
+})
+
+/** Stub the two npm registries; every other fetch is an unexpected call. */
+function stubRegistry(answer: (url: string) => Response | Promise<Response>): string[] {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    if (url.startsWith('https://registry.npmjs.org') || url.startsWith('https://registry.npmmirror.com')) {
+      calls.push(url)
+      return answer(url)
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  })
+  return calls
+}
+
+function payloadOf(captured: Captured): Record<string, unknown> {
+  return captured.body as Record<string, unknown>
+}
+
+describe('version route', () => {
+  it('reports up to date and reuses the cached answer until refresh=1', async () => {
+    const calls = stubRegistry(() => Response.json({ version: CURRENT }))
+    const harnessed = harness()
+    const first = await call(harnessed, VERSION_PATH, request('GET', undefined, 'application/json', VERSION_PATH))
+    expect(first.status).toBe(200)
+    expect(payloadOf(first)).toMatchObject({
+      name: PACKAGE_JSON.name,
+      current: CURRENT,
+      latest: CURRENT,
+      status: 'up-to-date',
+      registry: 'https://registry.npmjs.org',
+      npmUrl: `https://www.npmjs.com/package/${PACKAGE_JSON.name}`,
+    })
+    expect(typeof payloadOf(first).checkedAt).toBe('number')
+
+    const second = await call(harnessed, VERSION_PATH, request('GET'))
+    expect(payloadOf(second).checkedAt).toBe(payloadOf(first).checkedAt)
+    expect(calls).toHaveLength(1)
+
+    const refreshed = await call(harnessed, VERSION_PATH, request('GET', undefined, 'application/json', `${VERSION_PATH}?refresh=1`))
+    expect(payloadOf(refreshed).status).toBe('up-to-date')
+    expect(calls).toHaveLength(2)
+  })
+
+  it('reports an available update with its release link', async () => {
+    stubRegistry(() => Response.json({ version: NEXT }))
+    const captured = await call(harness(), VERSION_PATH, request('GET'))
+    expect(payloadOf(captured)).toMatchObject({
+      status: 'update-available',
+      latest: NEXT,
+      releaseUrl: `https://github.com/Stijnus/dsh-local-router/releases/tag/v${NEXT}`,
+    })
+  })
+
+  it('reports a local copy ahead of npm', async () => {
+    stubRegistry(() => Response.json({ version: PREVIOUS }))
+    const captured = await call(harness(), VERSION_PATH, request('GET'))
+    expect(payloadOf(captured)).toMatchObject({ status: 'ahead', current: CURRENT, latest: PREVIOUS })
+  })
+
+  it('reports a package that is not published', async () => {
+    const calls = stubRegistry(() => new Response('', { status: 404 }))
+    const captured = await call(harness(), VERSION_PATH, request('GET'))
+    expect(payloadOf(captured)).toMatchObject({ status: 'unpublished', latest: null, registry: null })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('reports an unreachable registry as a status value', async () => {
+    const calls = stubRegistry(() => { throw new Error('offline') })
+    const captured = await call(harness(), VERSION_PATH, request('GET'))
+    expect(captured.status).toBe(200)
+    expect(payloadOf(captured)).toMatchObject({ status: 'unreachable', latest: null, registry: null })
+    expect(calls).toHaveLength(2)
+  })
+
+  it('requires owner access and GET', async () => {
+    stubRegistry(() => Response.json({ version: CURRENT }))
+    const guest = await call(harness({ principal: 'guest' }), VERSION_PATH, request('GET'))
+    expect(guest.status).toBe(403)
+    const unauthenticated = await call(harness({ rejection: 401 }), VERSION_PATH, request('GET'))
+    expect(unauthenticated.status).toBe(401)
+    const hostAdmittedGuest = await call(harness(), VERSION_PATH, request('GET'), { principal: { kind: 'guest' } })
+    expect(hostAdmittedGuest.status).toBe(403)
+    const owner = harness()
+    const post = await call(owner, VERSION_PATH, request('POST', {}))
+    expect(post.status).toBe(405)
+    expect(post.body).toEqual({ reason: 'method-not-allowed' })
   })
 })

@@ -17,12 +17,19 @@ change does not reintroduce the upstream defects.
 - `src/stats.ts` — **fork-owned**. Routing counters persisted in the profile's
   `plugin-data/dsh-local-router/stats.json`; a filesystem failure degrades to
   in-memory counters and never breaks a request.
-- `src/web.ts` — **fork-owned**. The two owner-only routes the settings section
-  uses: `GET /api/dsh-local-router/state` and
-  `POST /api/dsh-local-router/config`.
-- `client.js` — **fork-owned**. Browser half: one `settings.section` entry,
-  plain JS in the module-loader wrapper (no Client package is loaded as a
-  module).
+- `src/web.ts` — **fork-owned**. The owner-only routes: the settings section's
+  `GET /api/dsh-local-router/state` and `POST /api/dsh-local-router/config`, plus
+  the Plugins page's `GET /api/dsh-local-router/version` (`?refresh=1` bypasses
+  the 5-minute cache).
+- `src/version-check.ts` — **fork-owned**, generic and dependency-free. Semantic
+  version comparison and the npm `latest` probe with registry fallback
+  (`registry.npmjs.org`, then `registry.npmmirror.com`). Bundled into
+  `lib/index.js`; never patch `lib/` by hand.
+- `client.js` — **fork-owned**. Browser half: one `settings.section` entry, the
+  same editor as `plugins.bundle.config` (My Plugins → Settings), and the
+  `plugins.bundle.settings` version card portaled into the right-hand
+  `[data-package-info]` rail. Plain JS in the module-loader wrapper (no Client
+  package is loaded as a module).
 - `src/adapter.ts`, `openai-adapter.ts`, `limits.ts`, `ollama.ts`, `health.ts`,
   `serialize.ts`, `translate.ts`, `openai*.ts`, `sanitize.ts` — **upstream,
   unchanged**. Do not edit them for routing work; routing belongs in the three
@@ -93,7 +100,7 @@ change does not reintroduce the upstream defects.
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 218 tests
+pnpm run check   # typecheck src+test, then 237 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 

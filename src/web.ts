@@ -1,11 +1,13 @@
 /**
  * Host HTTP surface of the routing settings section.
  *
- * The browser half cannot call host services, so the Host serves two exact
- * routes on the same origin the Web UI already trusts:
- *
- * - `GET  /api/dsh-local-router/state`  — effective config, rules, counters.
- * - `POST /api/dsh-local-router/config` — replace `route` and/or `fallback`.
+* The browser half cannot call host services, so the Host serves two exact
+* routes on the same origin the Web UI already trusts:
+*
+* - `GET  /api/dsh-local-router/state`  — effective config, rules, counters.
+* - `POST /api/dsh-local-router/config` — replace `route` and/or `fallback`.
+ * - `GET  /api/dsh-local-router/version` — latest npm release for the Plugins
+ *   page's version card (`?refresh=1` bypasses the five-minute cache).
  *
  * Writes go through the profile's `configEditor`, never through a direct edit
  * of `cordis.patch.yml` (see the DSH configuration guidance): the editor keeps
@@ -17,16 +19,28 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Config, FallbackPolicy, ResolvedConfig, RouteRule } from './config.ts'
 import { resolveConfig } from './config.ts'
 import type { PersistedStats } from './stats.ts'
 import { VERSION } from './version.ts'
+import { createVersionProbe } from './version-check.ts'
 
 /** Exact path the client reads routing state from. */
 export const STATE_PATH = '/api/dsh-local-router/state'
 /** Exact path the client posts config changes to. */
 export const CONFIG_PATH = '/api/dsh-local-router/config'
+/** Exact path the Plugins page's version card reads the latest release from. */
+export const VERSION_PATH = '/api/dsh-local-router/version'
+/** Git repository the version card links to for releases. */
+export const REPOSITORY_URL = 'https://github.com/Stijnus/dsh-local-router'
+
+/** The running package's own name/version, read from its package.json. */
+const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+  name: string
+  version: string
+}
 
 /** Maximum accepted request body for a config change. */
 const MAX_BODY_BYTES = 64 * 1024
@@ -347,6 +361,13 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
   } | undefined
   if (connection === undefined || webServer === undefined) return
   const logger = (ctx as unknown as { logger?: (name: string) => { warn: (message: string) => void } }).logger?.('local-router')
+  // One probe per mount: successful registry reads are cached for five minutes
+  // across every request the version card makes; errors are not cached.
+  const versionProbe = createVersionProbe({
+    name: packageJson.name,
+    current: packageJson.version,
+    repository: REPOSITORY_URL,
+  })
 
   /**
    * A route handler failure must not become the web server's bare 400: that
@@ -454,6 +475,36 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
           respond(response, 409, { reason })
         }
       })()
+    }),
+  }))
+
+  ctx.effect(() => webServer.register({
+    kind: 'exact',
+    path: VERSION_PATH,
+    auth: 'required',
+    handler: guard((request, response, peer) => {
+      if (!admitted(request, response, peer)) return
+      if (request.method !== 'GET') {
+        respond(response, 405, { reason: 'method-not-allowed' })
+        return
+      }
+      const url = new URL(request.url ?? VERSION_PATH, 'http://localhost')
+      const refresh = url.searchParams.get('refresh') === '1'
+      void versionProbe(refresh).then(
+        payload => respond(response, 200, payload),
+        // Registry failures are a status value, not an HTTP error, so the card
+        // can show a retryable message instead of a bare request failure.
+        () => respond(response, 200, {
+          name: packageJson.name,
+          current: packageJson.version,
+          latest: null,
+          status: 'unreachable',
+          registry: null,
+          npmUrl: `https://www.npmjs.com/package/${packageJson.name}`,
+          releaseUrl: `${REPOSITORY_URL}/releases/latest`,
+          checkedAt: Date.now(),
+        }),
+      )
     }),
   }))
 }

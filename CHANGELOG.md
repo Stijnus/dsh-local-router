@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+## 0.1.5 — 2027-01-01
+
+### Added
+
+- **My Plugins page.** The existing settings editor is now also the bundle
+  page's **Settings** tab (`plugins.bundle.config`, keyed by
+  `dsh-local-router`), and the right-hand version rail shows a **Latest
+  release** card below the native version facts (`plugins.bundle.settings`).
+  The card compares the running version with the latest npm release through
+  the owner-only `GET /api/dsh-local-router/version` route (`?refresh=1`
+  bypasses a five-minute cache), showing Up to date, Update available (with a
+  release link), Ahead of npm, Not published on npm, or unreachable, plus the
+  last checked time and the latest version. A linked copy is never replaced;
+  the update note points at its git checkout. No version card is duplicated
+  in the main column.
+
 ## 0.1.4 — 2026-12-29
 
 ### Changed
