@@ -153,4 +153,29 @@ describe('createVersionProbe', () => {
     expect(calls).toBe(1)
     expect(a).toEqual(b)
   })
+
+  it('re-reads the installed version on a cached registry answer', async () => {
+    let current = '0.1.4'
+    let calls = 0
+    const probe = createVersionProbe({
+      name: 'demo',
+      current: () => current,
+      repository: 'https://github.com/example/demo',
+      now: () => 1_000,
+      fetchImpl: async () => {
+        calls += 1
+        return Response.json({ version: '0.1.5' })
+      },
+    })
+    const first = await probe()
+    expect(first.current).toBe('0.1.4')
+    expect(first.status).toBe('update-available')
+    current = '0.1.5'
+    const second = await probe()
+    expect(calls).toBe(1)
+    expect(second.current).toBe('0.1.5')
+    expect(second.latest).toBe('0.1.5')
+    expect(second.status).toBe('up-to-date')
+    expect(second.checkedAt).toBe(first.checkedAt)
+  })
 })

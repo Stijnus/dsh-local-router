@@ -4,8 +4,12 @@
 * The browser half cannot call host services, so the Host serves two exact
 * routes on the same origin the Web UI already trusts:
 *
-* - `GET  /api/dsh-local-router/state`  — effective config, rules, counters.
-* - `POST /api/dsh-local-router/config` — replace `route` and/or `fallback`.
+ * - `GET  /api/dsh-local-router/state`  — effective config, rules, counters,
+ *   and the probed local runtimes (installed/running/models) so the settings
+ *   panel can show install links and commands instead of an empty model list.
+ * - `POST /api/dsh-local-router/config` — replace `route` and/or `fallback`.
+ *   Also accepts `addBackend: { name, baseURL }` to register a detected
+ *   OpenAI-compatible server (e.g. LM Studio) without dropping other backends.
  * - `GET  /api/dsh-local-router/version` — latest npm release for the Plugins
  *   page's version card (`?refresh=1` bypasses the five-minute cache).
  *
@@ -21,11 +25,13 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { readFileSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Config, FallbackPolicy, ResolvedConfig, RouteRule } from './config.ts'
+import type { Config, FallbackPolicy, OpenAICompatibleBackend, ResolvedConfig, RouteRule } from './config.ts'
 import { resolveConfig } from './config.ts'
 import type { PersistedStats } from './stats.ts'
 import { VERSION } from './version.ts'
 import { createVersionProbe } from './version-check.ts'
+import { STARTER_MODELS } from './runtimes.ts'
+import type { RuntimeStatus, StarterModel } from './runtimes.ts'
 
 /** Exact path the client reads routing state from. */
 export const STATE_PATH = '/api/dsh-local-router/state'
@@ -40,6 +46,17 @@ export const REPOSITORY_URL = 'https://github.com/Stijnus/dsh-local-router'
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
   name: string
   version: string
+}
+
+/** Read the installed manifest on each request so a linked bump shows at once. */
+function currentVersion(): string {
+  try {
+    const parsed = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version?: unknown }
+    if (typeof parsed.version === 'string' && parsed.version !== '') return parsed.version
+  } catch {
+    // A missing or unreadable manifest leaves the loaded version.
+  }
+  return packageJson.version
 }
 
 /** Maximum accepted request body for a config change. */
@@ -72,6 +89,10 @@ export interface RouterState {
    */
   models: Array<{ name: string; model: string }>
   backends: Array<{ name: string; providerId: string }>
+  /** Probed local runtimes (Ollama, LM Studio, llama.cpp, vLLM, custom backends). */
+  runtimes: RuntimeStatus[]
+  /** Suggested Ollama starter models when a server is running with none downloaded. */
+  starterModels: readonly StarterModel[]
   route: EditableRule[]
   stats: PersistedStats
 }
@@ -97,6 +118,11 @@ export interface WebDeps {
    */
   readonly catalog?: () => Promise<readonly { name: string }[]>
   /**
+   * Probed local runtimes for the setup panel. Best effort: a rejection
+   * degrades to an empty list instead of failing the settings read.
+   */
+  readonly runtimes?: () => Promise<readonly RuntimeStatus[]>
+  /**
    * The profile row this plugin was mounted from, and the editor that owns it.
    * Optional services arrive in a child context whose `fiber.entry` is not the
    * profile row, so the mount passes them through explicitly.
@@ -109,7 +135,14 @@ export interface WebDeps {
 
 /** What a save decided: a validated patch, or an HTTP rejection. */
 export type SavePlan =
-  | { readonly ok: true; readonly patch: { route?: RouteRule[]; fallback?: FallbackPolicy } }
+  | {
+      readonly ok: true
+      readonly patch: {
+        route?: RouteRule[]
+        fallback?: FallbackPolicy
+        backends?: OpenAICompatibleBackend[]
+      }
+    }
   | { readonly ok: false; readonly status: number; readonly reason: string }
 
 /**
@@ -150,20 +183,24 @@ export async function buildState(deps: WebDeps): Promise<RouterState> {
   const resolved = deps.resolved()
   const raw = deps.raw()
   const route = Array.isArray(raw.route) ? raw.route : []
-  let discovered: readonly { name: string }[] = []
-  if (deps.catalog !== undefined) {
-    try {
-      discovered = await deps.catalog()
-    } catch {
-      discovered = []
-    }
-  }
+  // Run the Ollama library read and the runtime probe in parallel: a down
+  // server must not add its two deadlines end-to-end to the settings read.
+  const [discovered, runtimes] = await Promise.all([
+    deps.catalog === undefined
+      ? Promise.resolve([] as readonly { name: string }[])
+      : deps.catalog().catch(() => [] as readonly { name: string }[]),
+    deps.runtimes === undefined
+      ? Promise.resolve([] as readonly RuntimeStatus[])
+      : deps.runtimes().catch(() => [] as readonly RuntimeStatus[]),
+  ])
   return {
     version: VERSION,
     baseURL: resolved.baseURL,
     fallback: resolved.fallback,
     models: mergeModels(resolved, discovered),
     backends: resolved.backends.map(backend => ({ name: backend.name, providerId: backend.providerId })),
+    runtimes: [...runtimes],
+    starterModels: STARTER_MODELS,
     // The raw rules are what the user wrote; defaults stay implicit so a save
     // does not fill the patch with resolved values.
     route: route.map(toEditable),
@@ -251,7 +288,7 @@ export function parseRule(value: unknown): RouteRule | undefined {
  */
 export function planSave(deps: WebDeps, body: unknown): SavePlan {
   if (!isPlainObject(body)) return { ok: false, status: 400, reason: 'invalid-body' }
-  const patch: { route?: RouteRule[]; fallback?: FallbackPolicy } = {}
+  const patch: { route?: RouteRule[]; fallback?: FallbackPolicy; backends?: OpenAICompatibleBackend[] } = {}
   if (Object.hasOwn(body, 'route')) {
     if (!Array.isArray(body.route) || body.route.length > MAX_RULES) {
       return { ok: false, status: 400, reason: 'invalid-route' }
@@ -270,7 +307,34 @@ export function planSave(deps: WebDeps, body: unknown): SavePlan {
     }
     patch.fallback = body.fallback
   }
-  if (patch.route === undefined && patch.fallback === undefined) {
+  if (Object.hasOwn(body, 'addBackend')) {
+    const candidate = body.addBackend
+    if (
+      !isPlainObject(candidate)
+      || typeof candidate.name !== 'string'
+      || typeof candidate.baseURL !== 'string'
+    ) {
+      return { ok: false, status: 400, reason: 'invalid-backend' }
+    }
+    const name = candidate.name.trim()
+    const baseURL = candidate.baseURL.trim()
+    if (name.length === 0 || name.length > 64 || baseURL.length === 0 || baseURL.length > 500) {
+      return { ok: false, status: 400, reason: 'invalid-backend' }
+    }
+    const existing = deps.raw().backends ?? []
+    const normalize = (value: string): string => {
+      try {
+        return new URL(value.trim()).href.replace(/\/+$/u, '')
+      } catch {
+        return value.trim().replace(/\/+$/u, '')
+      }
+    }
+    if (existing.some(backend => backend.name.trim() === name || normalize(backend.baseURL) === normalize(baseURL))) {
+      return { ok: false, status: 409, reason: 'backend-exists' }
+    }
+    patch.backends = [...existing, { name, baseURL }]
+  }
+  if (patch.route === undefined && patch.fallback === undefined && patch.backends === undefined) {
     return { ok: false, status: 400, reason: 'invalid-body' }
   }
 
@@ -365,7 +429,7 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
   // across every request the version card makes; errors are not cached.
   const versionProbe = createVersionProbe({
     name: packageJson.name,
-    current: packageJson.version,
+    current: currentVersion,
     repository: REPOSITORY_URL,
   })
 
@@ -496,7 +560,7 @@ export function registerWebRoutes(ctx: Context, deps: WebDeps): void {
         // can show a retryable message instead of a bare request failure.
         () => respond(response, 200, {
           name: packageJson.name,
-          current: packageJson.version,
+          current: currentVersion(),
           latest: null,
           status: 'unreachable',
           registry: null,

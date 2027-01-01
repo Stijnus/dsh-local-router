@@ -21,6 +21,10 @@ change does not reintroduce the upstream defects.
   `GET /api/dsh-local-router/state` and `POST /api/dsh-local-router/config`, plus
   the Plugins page's `GET /api/dsh-local-router/version` (`?refresh=1` bypasses
   the 5-minute cache).
+- `src/runtimes.ts` — **fork-owned**. Bounded, best-effort probe of Ollama,
+  LM Studio, llama.cpp, and vLLM (plus custom configured backends) for the
+  setup panel: installed software, listening server, models, install links and
+  commands. A failed probe is a status, never a failed settings read.
 - `src/version-check.ts` — **fork-owned**, generic and dependency-free. Semantic
   version comparison and the npm `latest` probe with registry fallback
   (`registry.npmjs.org`, then `registry.npmmirror.com`). Bundled into
@@ -100,7 +104,7 @@ change does not reintroduce the upstream defects.
 ## Checks
 
 ```sh
-pnpm run check   # typecheck src+test, then 237 tests
+pnpm run check   # typecheck src+test, then 253 tests
 pnpm run build   # lib/index.js + lib/types
 ```
 

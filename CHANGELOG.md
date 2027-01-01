@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.1.6 — 2027-01-02
+
+### Added
+
+- **Local runtime setup guidance.** Settings → Local router now probes every
+  known local runtime on load and reports what is installed, what is running,
+  and which models each server offers: Ollama (native API), plus LM Studio,
+  llama.cpp, and vLLM on their OpenAI-compatible endpoints, and any custom
+  configured backend. Missing runtimes get a download/install link; installed
+  but stopped servers get a start command; Ollama with no downloaded models
+  shows copyable `ollama pull` starter commands and the model library link.
+  The panel has a **Rescan** action and a status alert when no local model is
+  ready yet.
+- **Connect a detected server as a backend.** A running LM Studio, llama.cpp,
+  or vLLM server that is not configured yet gets a **Use as backend** button.
+  It registers an `openai:<name>` backend through the profile config editor
+  (`POST /api/dsh-local-router/config` with `addBackend`), preserving every
+  other backend and its API key; duplicate names/URLs and invalid URLs are
+  rejected before anything is written. The `/ollama` command also prints
+  install and model-library links when Ollama is missing or has no models.
+
 ## 0.1.5 — 2027-01-01
 
 ### Added

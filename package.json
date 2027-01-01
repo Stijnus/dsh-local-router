@@ -1,6 +1,6 @@
 {
   "name": "dsh-local-router",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "description": "Local-first provider routing for DeepSeek Harness (hardened fork of dsh-local-ai): explicit keyword scopes, per-rule cloud/fail fallback, mount-time target validation, and fallback telemetry.",
   "author": "Stijnus",
   "private": false,
@@ -58,8 +58,8 @@
     },
     "catalog": {
       "summary": {
-        "en": "Route requests to local models by purpose or scoped keywords, choose cloud or fail-closed per rule, and see routing counts in /ollama.",
-        "zh": "按用途或受限关键词把请求路由到本地模型，逐规则选择云端回退或直接失败，并在 /ollama 中查看路由计数。"
+        "en": "Detect local model runtimes with install guidance, route requests to local models by purpose or scoped keywords, choose cloud or fail-closed per rule, and see routing counts in /ollama.",
+        "zh": "检测本地模型运行时并提供安装指引，按用途或受限关键词把请求路由到本地模型，逐规则选择云端回退或直接失败，并在 /ollama 中查看路由计数。"
       },
       "category": "models"
     }

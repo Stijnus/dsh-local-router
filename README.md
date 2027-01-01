@@ -39,6 +39,12 @@ Do not mount this bundle together with `dsh-local-ai`: both register the
   keywords, first match wins.
 - Exposes `ollama_list`, `ollama_show`, `ollama_pull`, `ollama_remove`,
   `ollama_health`, and the `/ollama` status command.
+- **Finds and guides local runtimes.** Settings → Local router checks Ollama,
+  LM Studio, llama.cpp, and vLLM on load and shows whether each is installed,
+  running, and what models it offers. Missing runtimes get install links;
+  stopped servers get start commands; a fresh Ollama gets starter model
+  commands; and a detected OpenAI-compatible server can be added as a backend
+  with one click (see [Local runtimes](#local-runtimes-and-install-guidance)).
 - Reports routing, cloud-fallback, and fail-closed counts in `/ollama`, and
   logs every fallback with the provider/model and reason.
 - Serves **Settings → Local router**: the counters, the effective config, and an
@@ -157,6 +163,12 @@ route:
 
 With a Web UI profile the plugin contributes one Settings section:
 
+- **Local runtimes** — install and setup guidance for Ollama, LM Studio,
+  llama.cpp, and vLLM (plus any configured custom backend): installed/running
+  status, endpoint and model count, download/install links, copyable start and
+  install commands, a model-library link, and starter `ollama pull` commands
+  when Ollama is running with no models. A detected server that isn't a
+  configured backend gets **Use as backend**. **Rescan** re-probes everything.
 - **Routing** — routed / cloud-fallback / fail-closed counts, the window they
   cover (`since …`), the local API endpoint, and the last fallback or
   fail-closed reason.
@@ -175,6 +187,31 @@ cloud route target, an `always` rule that is not last, or a malformed keyword
 list is rejected in the form and nothing is written. The section reads
 `GET /api/dsh-local-router/state` and writes
 `POST /api/dsh-local-router/config`, both owner-only and same-origin.
+
+### Local runtimes and install guidance
+
+The router cannot route to a local model until a runtime is installed, a server
+is listening, and at least one model is downloaded. The **Local runtimes**
+block reports each of those facts independently from a bounded probe:
+
+- **Ollama** — its API (`baseURL`, default `http://127.0.0.1:11434`), version,
+  and `/api/tags` models; installed when the CLI or app is found.
+- **LM Studio** — `/v1/models` at `http://127.0.0.1:1234/v1` (or a configured
+  backend that matches by name or port), plus CLI/app detection.
+- **llama.cpp** — `/v1/models` at `http://127.0.0.1:8080/v1` or a matching
+  configured backend, plus the `llama-server`/`llama-cli` executables.
+- **vLLM** — `/v1/models` at `http://127.0.0.1:8000/v1` or a matching
+  configured backend, plus the `vllm` executable.
+- **Custom backends** — every configured `backends` entry that does not match a
+  known runtime appears with its own status and models.
+
+When a probe finds a listening server that is not configured, **Use as
+backend** adds it as `openai:<name>` (LM Studio, llama.cpp, or vLLM) through
+`addBackend: { name, baseURL }` on the existing config route. Other backends
+and their API keys are preserved; an existing name or URL is rejected. Links
+open the vendor's install page, model library, and docs; commands can be copied
+to the clipboard. A probe failure degrades to "Runtime information is
+unavailable", never a failed settings read.
 
 ### My Plugins page and version check
 

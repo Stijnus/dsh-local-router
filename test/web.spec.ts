@@ -73,6 +73,32 @@ describe('buildState', () => {
     }))
     expect(state.models).toEqual([{ name: 'local-small', model: 'qwen2.5:3b' }])
   })
+
+  it('includes probed runtimes and starter models for the setup panel', async () => {
+    const state = await buildState(deps({
+      runtimes: async () => [{
+        id: 'ollama',
+        label: 'Ollama',
+        installed: true,
+        running: true,
+        configured: true,
+        endpoint: 'http://127.0.0.1:11434',
+        models: [],
+        installUrl: 'https://ollama.com/download',
+        modelsUrl: 'https://ollama.com/library',
+      }],
+    }))
+    expect(state.runtimes).toHaveLength(1)
+    expect(state.runtimes[0]).toMatchObject({ id: 'ollama', running: true, models: [] })
+    expect(state.starterModels.length).toBeGreaterThan(0)
+  })
+
+  it('degrades to no runtimes when the probe fails', async () => {
+    const state = await buildState(deps({
+      runtimes: async () => { throw new Error('probe failed') },
+    }))
+    expect(state.runtimes).toEqual([])
+  })
 })
 
 describe('parseRule', () => {
@@ -144,5 +170,35 @@ describe('planSave', () => {
       expect(candidate.backends).toEqual(rawConfig.backends)
       expect(candidate.models).toEqual(rawConfig.models)
     }
+  })
+
+  it('adds a detected OpenAI-compatible backend without dropping existing ones', () => {
+    const plan = planSave(deps(), {
+      addBackend: { name: 'llamacpp', baseURL: 'http://127.0.0.1:8080/v1' },
+    })
+    expect(plan.ok).toBe(true)
+    if (plan.ok) {
+      expect(plan.patch.backends).toHaveLength(2)
+      expect(plan.patch.backends?.[0]).toBe(rawConfig.backends![0])
+      expect(plan.patch.backends?.[1]).toEqual({ name: 'llamacpp', baseURL: 'http://127.0.0.1:8080/v1' })
+      const candidate = { ...rawConfig, ...plan.patch }
+      expect(candidate.models).toEqual(rawConfig.models)
+      expect(candidate.route).toEqual(rawConfig.route)
+    }
+  })
+
+  it('rejects duplicate, reserved, malformed and invalid-URL backends', () => {
+    const duplicateName = planSave(deps(), { addBackend: { name: 'lmstudio', baseURL: 'http://127.0.0.1:9000/v1' } })
+    expect(duplicateName).toMatchObject({ ok: false, status: 409, reason: 'backend-exists' })
+    const duplicateUrl = planSave(deps(), { addBackend: { name: 'other', baseURL: 'http://127.0.0.1:1234/v1/' } })
+    expect(duplicateUrl).toMatchObject({ ok: false, status: 409, reason: 'backend-exists' })
+    expect(planSave(deps(), { addBackend: { name: 'ollama', baseURL: 'http://127.0.0.1:9001/v1' } }))
+      .toMatchObject({ ok: false, status: 400 })
+    expect(planSave(deps(), { addBackend: { name: 'x', baseURL: 'not-a-url' } }))
+      .toMatchObject({ ok: false, status: 400 })
+    expect(planSave(deps(), { addBackend: { name: '', baseURL: 'http://127.0.0.1:9001/v1' } }))
+      .toMatchObject({ ok: false, status: 400, reason: 'invalid-backend' })
+    expect(planSave(deps(), { addBackend: null }))
+      .toMatchObject({ ok: false, status: 400, reason: 'invalid-backend' })
   })
 })

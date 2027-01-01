@@ -14,11 +14,13 @@ cloud.
 - The `/ollama` command: health, installed models, disk usage, routing counts
   and the last fallback.
 - A **Settings → Local router** section (Web UI profiles only): the persisted
-  counters and an editor for the `route` rules and the fallback policy, served
-  over two owner-only routes and saved through the profile config editor. The
-  model field suggests the configured aliases and the ids installed in Ollama
-  (read from `/api/tags` with a 2 s deadline), and an alias shows the id it
-  resolves to.
+  counters, a **Local runtimes** setup list (Ollama, LM Studio, llama.cpp,
+  vLLM, and configured custom backends with install/model/docs links, start
+  commands, models, and a **Use as backend** action), and an editor for the
+  `route` rules and the fallback policy, served over owner-only routes and
+  saved through the profile config editor. The model field suggests the
+  configured aliases and the ids installed in Ollama (read from `/api/tags`
+  with a 2 s deadline), and an alias shows the id it resolves to.
 
 ## How routing behaves
 
@@ -134,8 +136,9 @@ after Ollama unloads the model is slow.
 - The `llm/stream` listener always continues through `next()` unless a rule
   actually routes, and it marks its own re-routed request so no cooperating
   router can re-route it again.
-- It provides no service key and mutates no globals; its only web surface is
-  the settings section's two owner-only routes.
+- It provides no service key and mutates no globals; its web surface is the
+  owner-only state/config/version routes for the settings section and plugin
+  page.
 
 ## Limits
 

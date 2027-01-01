@@ -67,7 +67,7 @@ export interface FetchLatestOptions {
 
 export interface VersionProbeOptions extends FetchLatestOptions {
   name: string
-  current: string
+  current: string | (() => string)
   repository?: string | null
   cacheTtlMs?: number
   now?: () => number
@@ -164,17 +164,24 @@ export async function fetchLatestVersion(name: string, options: FetchLatestOptio
 
 /**
  * Build a cached probe for one package. `refresh` bypasses the cached answer.
- * Concurrent callers share one in-flight registry read.
- * @param options - package name, installed version, repository URL, and test seams.
+ * Concurrent callers share one in-flight registry read. The installed version
+ * may be a reader so a linked checkout that bumps its manifest while the Host
+ * keeps running is compared using the version on disk, not the loaded one.
+ * @param options - package name, installed version (or a reader), repository URL, and test seams.
  * @returns `(refresh?: boolean) => Promise<object>` returning the check payload.
  */
 export function createVersionProbe(options: VersionProbeOptions): (refresh?: boolean) => Promise<VersionPayload> {
-  const { name, current, repository, cacheTtlMs = 5 * 60_000, now = () => Date.now() } = options
-  let cached: { at: number; payload: VersionPayload } | null = null
+  const { name, repository, cacheTtlMs = 5 * 60_000, now = () => Date.now() } = options
+  // A linked checkout can bump its manifest while the Host runs; read on each payload.
+  const readCurrent: () => string = typeof options.current === 'function'
+    ? options.current
+    : () => options.current as string
+  let cached: { at: number; result: LatestLookup; checkedAt: number; payload: VersionPayload } | null = null
   let inflight: Promise<VersionPayload> | null = null
   const npmUrl = `https://www.npmjs.com/package/${name}`
   const baseRepository = typeof repository === 'string' ? repository.replace(/\/+$/, '') : null
-  const payload = (result: LatestLookup): VersionPayload => {
+  const payload = (result: LatestLookup, checkedAt: number): VersionPayload => {
+    const current = readCurrent()
     const latest = result.status === 'ok' ? result.latest : null
     const status: CheckStatus = result.status === 'ok' ? versionStatus(current, latest!) : result.status
     return {
@@ -187,15 +194,18 @@ export function createVersionProbe(options: VersionProbeOptions): (refresh?: boo
       releaseUrl: baseRepository === null
         ? null
         : status === 'update-available' ? `${baseRepository}/releases/tag/v${latest}` : `${baseRepository}/releases/latest`,
-      checkedAt: now(),
+      checkedAt,
     }
   }
   return async function probe(refresh = false): Promise<VersionPayload> {
-    if (!refresh && cached !== null && now() - cached.at < cacheTtlMs) return cached.payload
+    if (!refresh && cached !== null && now() - cached.at < cacheTtlMs) {
+      return readCurrent() === cached.payload.current ? cached.payload : payload(cached.result, cached.checkedAt)
+    }
     if (inflight === null) {
       inflight = fetchLatestVersion(name, options).then((result) => {
-        const next = payload(result)
-        if (result.status === 'ok') cached = { at: now(), payload: next }
+        const checkedAt = now()
+        const next = payload(result, checkedAt)
+        if (result.status === 'ok') cached = { at: checkedAt, result, checkedAt, payload: next }
         return next
       }).finally(() => { inflight = null })
     }

@@ -39,6 +39,7 @@ import type { FetchLike } from './ollama.ts'
 import { profileDirectory, StatsStore, statsFile } from './stats.ts'
 import { registerWebRoutes } from './web.ts'
 import type { ConfigEditorLike } from './web.ts'
+import { probeRuntimes } from './runtimes.ts'
 
 export const name = 'local-router'
 export const inject = ['llm', 'tools', 'subprocess', 'commands']
@@ -49,6 +50,9 @@ export const inject = ['llm', 'tools', 'subprocess', 'commands']
  * to the alias list quickly instead of stalling the read.
  */
 const CATALOG_TIMEOUT_MS = 2_000
+
+/** Per-runtime deadline for the settings panel's runtime discovery probe. */
+const RUNTIME_PROBE_TIMEOUT_MS = 1_200
 
 /**
  * Output tokens a compaction summary reserves when deciding whether its
@@ -384,8 +388,13 @@ export function apply(ctx: Context, config: Config = {}): void {
         lines.push(`  last fail-closed: ${counters.lastFailure}`)
       }
       if (!health.api.ok && !health.process.present) {
-        lines.push('suggestion: start the Ollama server (e.g. `ollama serve`)')
-      } else if (resolved.route.length === 0) {
+        lines.push('suggestion: start the Ollama server (e.g. `ollama serve`) or install it: https://ollama.com/download')
+        lines.push('alternative local runtimes (connect in Settings → Local router): LM Studio (https://lmstudio.ai/download), llama.cpp (https://github.com/ggml-org/llama.cpp), vLLM (https://docs.vllm.ai/en/latest/getting_started/installation.html)')
+      } else if (models.length === 0) {
+        lines.push('suggestion: download a model (e.g. `ollama pull qwen2.5:3b`) — model library: https://ollama.com/library')
+        lines.push('other local runtimes (connect in Settings → Local router): LM Studio https://lmstudio.ai/download · llama.cpp https://github.com/ggml-org/llama.cpp')
+      }
+      if (resolved.route.length === 0 && health.api.ok) {
         lines.push('suggestion: configure `route` rules to route requests to local models')
       }
       return { kind: 'success', text: lines.join('\n') }
@@ -406,6 +415,23 @@ export function apply(ctx: Context, config: Config = {}): void {
       // configured aliases, so a downloaded model is never invisible.
       catalog: async () => (await listModels(resolved.baseURL, fetchImpl, AbortSignal.timeout(CATALOG_TIMEOUT_MS)))
         .map(model => ({ name: model.name })),
+      // The setup panel needs installed/running runtime status plus each
+      // server's models, so a missing Ollama or LM Studio becomes an install
+      // link instead of an unexplained empty model picker.
+      runtimes: () => probeRuntimes({
+        ollamaBaseURL: resolved.baseURL,
+        backends: resolved.backends,
+        fetchImpl,
+        timeoutMs: RUNTIME_PROBE_TIMEOUT_MS,
+        resolveExecutable: async command => {
+          try {
+            await ctx.subprocess.resolveExecutable(command, undefined, AbortSignal.timeout(RUNTIME_PROBE_TIMEOUT_MS))
+            return true
+          } catch {
+            return false
+          }
+        },
+      }),
       owner: {
         entry: ownerEntry,
         editor: () => ctx.get('configEditor') as ConfigEditorLike | undefined,

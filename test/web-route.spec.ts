@@ -206,6 +206,18 @@ describe('registerWebRoutes', () => {
     expect(harnessed.saves).toHaveLength(0)
   })
 
+  it('adds a detected OpenAI-compatible backend through the config editor', async () => {
+    const harnessed = harness()
+    const captured = await call(harnessed, CONFIG_PATH, request('POST', {
+      addBackend: { name: 'lmstudio', baseURL: 'http://127.0.0.1:1234/v1' },
+    }))
+    expect(captured.status).toBe(200)
+    expect(harnessed.saves).toHaveLength(1)
+    expect(harnessed.saves[0]).toMatchObject({
+      backends: [{ name: 'lmstudio', baseURL: 'http://127.0.0.1:1234/v1' }],
+    })
+  })
+
   it('reports a missing editor instead of claiming a save', async () => {
     const harnessed = harness()
     harnessed.routes.delete(CONFIG_PATH)
